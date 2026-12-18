@@ -1,0 +1,207 @@
+import {audit, cleaned} from './core.js';
+import {fixture, names, labels} from './sample.js';
+import {compare} from './diff.js';
+
+const el=id=>document.getElementById(id);
+const canvas=document.querySelector('canvas'), g=canvas.getContext('2d');
+const set=(id,txt)=>{el(id).textContent=txt};
+const colors={ok:'#64efc2',warn:'#ff995b'};
+let isDiff=false, current, result, selected, all=false, overlay=true, reference=false;
+const modes = {};
+function example(){
+  return {base:fixture(),sample:isDiff?fixture(true):null,raw:labels,names,filename:'control-board  ·  合成示例',value:isDiff?42:85};
+}
+const readPixels=c=>c.getContext('2d').getImageData(0,0,c.width,c.height);
+function calculate(input) {
+  return isDiff ? compare(readPixels(input.base),readPixels(input.sample),{threshold:input.value,minArea:120}) :
+    audit(input.raw, input.names.split(/[,，]/).map(s=>s.trim()), input.value/100);
+}
+function load(input) {
+  const r=calculate(input);
+  result=r;current=input;modes[isDiff]=input;
+  selected=isDiff?(r.boxes.length?1:null):(r.issues[0]?.line??null);
+  overlay=true;reference=false;all=false;
+  set('alert','');set('name',input.filename);
+  set('size',input.base.width+' × '+input.base.height+' px');
+  Object.assign(el('range'),{min:isDiff?5:10,max:isDiff?200:100,value:input.value});
+  update();
+}
+function mode(diff) {
+  isDiff=diff;
+  el('labels').setAttribute('aria-pressed',!diff);
+  el('diff').setAttribute('aria-pressed',diff);
+  set('headline',diff?'参考图比对':'检测框标注复核');
+  set('intro',diff?'对齐两张同尺寸图片，定位装配变化。点击差异区域，切换参考图复核。':'定位重复框、越界框和异常类别。选择问题查看位置，再编辑原始标注。');
+  set('open',diff?'导入两张图':'导入或编辑标注');
+  set('threshold',diff?'颜色差异阈值':'同类框重叠阈值  ·  IoU');
+  set('save',diff?'保存对比图':'导出合格标注');
+  set('note',diff?'固定视角 · 平移补偿 ±6 px · 保留至少 120 像素的连通区域 · 结果需人工确认':'YOLO 五列检测格式 · 导出仅包含通过检查的行，疑似重复项请先复核。');
+  load(modes[diff]??example());
+}
+function metric(label,num) {
+  const d=document.createElement('div'),b=document.createElement('strong');
+  b.textContent=num;d.append(label,b);return d;
+}
+function entry(index,info,desc,good) {
+  const btn=document.createElement('button'),tag=document.createElement('span');
+  btn.className=good?'entry good':'entry';
+  btn.setAttribute('aria-pressed',index===selected);
+  tag.textContent=(isDiff?'#':'L')+String(index).padStart(2,'0');
+  const detail=document.createElement('small');detail.textContent=desc;
+  btn.append(tag,info,detail);
+  btn.onclick=()=>{
+    selected=index;reference=false;overlay=true;
+    el('entries').querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b===btn));
+    draw();
+  };
+  return btn;
+}
+const types={duplicate:'疑似重复',bounds:'超出边界',class:'未知类别',number:'坐标无效',format:'格式错误',size:'尺寸无效'};
+function list() {
+  const panel=el('entries');
+  const items=isDiff?result.boxes.map((b,i)=>entry(i+1,'变化区域  ·  '+b.area+' px',
+    '左上角 ('+b.x+', '+b.y+')　尺寸 '+b.w+' × '+b.h,false)):
+    result.rows.filter(r=>all||r.issues.length).map(r=>entry(r.line,
+      r.issues.length?r.issues.map(i=>types[i.code]).join(' / '):'通过检查',
+      r.issues.map(i=>i.message).join('，')||r.raw,!r.issues.length));
+  panel.replaceChildren(...items);
+  if(!items.length){
+    const p=document.createElement('p');
+    p.textContent=isDiff?'当前阈值下没有可见差异。':(result.rows.length?'未发现异常标注。':'没有标注行，请导入或粘贴五列文本。');
+    panel.append(p);
+  }
+  panel.scrollTop=0;
+  set('queue',isDiff?'差异区域':all?'全部标注':'待复核');
+}
+function update(){
+  set('value',isDiff?current.value:(current.value/100).toFixed(2));
+  if(isDiff){
+    el('metrics').replaceChildren(metric('水平偏移',result.dx),metric('垂直偏移',result.dy),metric('变化区域',result.boxes.length));
+  }else{
+    const passed=result.rows.filter(r=>!r.issues.length).length;
+    el('metrics').replaceChildren(metric('标注行数',result.rows.length),metric('通过检查',passed),metric('待复核',result.rows.length-passed));
+    el('save').disabled=!passed;
+  }
+  if(isDiff)el('save').disabled=false;
+  list();draw();
+}
+function draw() {
+  const src=isDiff&&!reference?current.sample:current.base;
+  const w=src.width,h=src.height;
+  canvas.width=w;canvas.height=h;g.drawImage(src,0,0);
+  set('all',isDiff?(reference?'查看待测图':'查看参考图'):(all?'仅看问题':'查看全部'));
+  set('overlay',overlay?'隐藏标记':'显示标记');
+  el('legend').innerHTML=isDiff?'<b><i></i>'+(reference?'参考图':'待测图')+'</b><b><i class="warn"></i>变化区域</b>':
+    '<b><i></i>通过</b><b><i class="warn"></i>待复核</b>';
+  if(!overlay)return;
+  const scale=Math.max(.4,Math.min(w/1000,h/600));
+  function mark(x,y,bw,bh,idx,bad) {
+    const active=selected===idx;
+    const a=Math.max(0,x),b=Math.max(0,y),right=Math.min(w,x+bw),bottom=Math.min(h,y+bh);
+    if(!(right>a&&bottom>b))return;
+    const color=bad?colors.warn:colors.ok;
+    g.strokeStyle=color;g.lineWidth=(active?4:2)*scale;
+    if(active){g.fillStyle=color+'35';g.fillRect(a,b,right-a,bottom-b)}
+    g.setLineDash(bad&&!active?[8*scale,4*scale]:[]);
+    g.strokeRect(a,b,right-a,bottom-b);g.setLineDash([]);
+    const txt=(isDiff?'#':'L')+String(idx).padStart(2,'0');
+    g.font='bold '+Math.round(17*scale)+'px monospace';
+    const tw=g.measureText(txt).width+14*scale;
+    const tx=Math.max(0,Math.min(w-tw,a)),ty=Math.max(0,b-25*scale);
+    g.fillStyle=color;g.fillRect(tx,ty,tw,25*scale);g.fillStyle='#0b282a';
+    g.fillText(txt,tx+7*scale,ty+18*scale);
+  }
+  if(isDiff){
+    result.boxes.forEach((b,i)=>mark(b.x-4-(reference?result.dx:0),b.y-4-(reference?result.dy:0),b.w+8,b.h+8,i+1,true));
+  }else{
+    const ordered=[...result.rows].sort((a,b)=>Number(a.line===selected)-Number(b.line===selected));
+    for(const r of ordered){
+      if([r.x,r.y,r.w,r.h].some(v=>v===null)||r.w<=0||r.h<=0) continue;
+      mark((r.x-r.w/2)*w,(r.y-r.h/2)*h,r.w*w,r.h*h,r.line,r.issues.length>0);
+    }
+  }
+}
+async function image(file) {
+  if(!file||!['image/png','image/jpeg','image/webp'].includes(file.type)||file.size>12*1024*1024)
+    throw Error('请选择不超过 12 MB 的 PNG、JPEG 或 WebP 图片。');
+  const src=await createImageBitmap(file);
+  try{
+    if(src.width*src.height>2000000||Math.max(src.width,src.height)>4096)
+      throw Error('图片最多 200 万像素，长边不超过 4096 像素。');
+    const c=document.createElement('canvas');c.width=src.width;c.height=src.height;
+    c.getContext('2d').drawImage(src,0,0);return c;
+  }finally{src.close()}
+}
+el('open').onclick=()=>{
+  el('form').reset();set('error','');el('run').disabled=false;
+  el('yolo').hidden=isDiff;el('pair').hidden=!isDiff;
+  el('classes').disabled=isDiff;el('classes').value=current.names;
+  el('image').required=isDiff;el('second').required=isDiff;
+  el('raw').value=current.raw;
+  set('dialogTitle',isDiff?'导入同尺寸图片':'导入或修改标注');
+  set('instructions',isDiff?'固定视角，图片不超过 200 万像素。仅校正少量平移和整体亮度。':'保留当前图可直接编辑标注。换图时请同时加载对应的 TXT 和类别表。');
+  set('imageLabel',isDiff?'参考图':'图片（可选，最多 200 万像素）');
+  el('files').showModal();
+  if(!isDiff&&selected){
+    const lines=current.raw.split(/\r\n?|\n/), start=lines.slice(0,selected-1).reduce((a,s)=>a+s.length+1,0);
+    el('raw').focus();el('raw').setSelectionRange(start,start+lines[selected-1].length);
+  }
+};
+el('cancel').onclick=()=>el('files').close();
+el('file').onchange=async()=>{
+  const f=el('file').files[0];if(!f)return;
+  el('run').disabled=true;set('error','');
+  try{
+    if(f.size>8000000)throw Error('标注文件过大');
+    const text=await f.text();if(el('file').files[0]===f)el('raw').value=text;
+  }catch{set('error','无法读取标注，请检查文件大小或手动粘贴文本。')}
+  finally{el('run').disabled=false}
+};
+el('form').onsubmit=async e=>{
+  e.preventDefault();el('run').disabled=true;
+  try{
+    const f=el('image').files[0],s=el('second').files[0];
+    const input={...current,names:el('classes').value,raw:el('raw').value};
+    if(f){
+      if(!isDiff&&input.raw===current.raw&&!el('file').files.length)throw Error('更换图片时，请选择对应标注文件或修改原始标注。');
+      input.base=await image(f);input.filename=f.name;
+    }
+    if(isDiff){input.sample=await image(s);input.filename=f.name+'  /  '+s.name}
+    if(!el('files').open)return;
+    load(input);el('files').close();
+  }catch(err){set('error',err.message)}
+  finally{el('run').disabled=false}
+};
+function download(data,filename) {
+  const a=document.createElement('a');
+  a.href=typeof data==='string'?data:URL.createObjectURL(data);
+  a.download=filename;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  if(typeof data!=='string')setTimeout(()=>URL.revokeObjectURL(a.href),3000);
+}
+el('save').onclick=()=>{
+  // Trigger the download inside the user's click, even for consecutive exports.
+  if(isDiff)download(canvas.toDataURL('image/png'),'comparison.png');
+  else download(new Blob([cleaned(result)],{type:'text/plain'}),'reviewed.txt');
+};
+el('report').onclick=()=>{
+  const report={mode:isDiff?'compare':'yolo',image:current.filename,
+    width:current.base.width,height:current.base.height,
+    ...(isDiff?{threshold:current.value,minArea:120,maxShift:6}:{iou:current.value/100,classes:current.names.split(/[,，]/).map(s=>s.trim())}),...result};
+  download(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}),'report.json');
+};
+el('labels').onclick=()=>mode(false);el('diff').onclick=()=>mode(true);
+el('demo').onclick=()=>load(example());
+el('overlay').onclick=()=>{overlay=!overlay;draw()};
+el('all').onclick=()=>{
+  if(isDiff){reference=!reference;draw()}
+  else{all=!all;if(!all)selected=result.issues[0]?.line??null;update()}
+};
+el('range').oninput=()=>set('value',isDiff?el('range').value:(el('range').value/100).toFixed(2));
+el('range').onchange=()=>{
+  try{load({...current,value:Number(el('range').value)})}
+  catch(err){set('alert',err.message);el('range').value=current.value;update()}
+};
+mode(false);
