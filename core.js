@@ -80,9 +80,11 @@ function outside(center, size) {
 /**
  * Preserve original line numbers and text. Ignore blank lines. Keep the first
  * valid box in file order, comparing only against kept boxes of the same class.
+ * Decisions belong to one immutable set of inputs and a specific pair of lines.
+ * If keeping a box changes a later match, show that new pair for review.
  * RangeError is raised before any partial result can be returned.
  */
-export function audit(text, classes, threshold = 0.85) {
+export function audit(text, classes, threshold = 0.85, decisions = new Map()) {
   if (typeof text !== "string") throw new TypeError("请传入标注文本");
   if (!Array.isArray(classes)) throw new TypeError("类别表应为字符串数组");
   for (const name of classes) {
@@ -114,12 +116,18 @@ export function audit(text, classes, threshold = 0.85) {
           row.issues.push({
             line,
             code: "duplicate",
+            peerLine: peer.line,
+            iou: score,
             message: `与第 ${peer.line} 行同类框重叠，IoU ${score.toFixed(3)}`,
           });
+          const choice = decisions.get(line);
+          if (choice?.peerLine === peer.line && ["keep", "exclude"].includes(choice.action)) {
+            row.decision = choice.action;
+          }
           break;
         }
       }
-      if (!row.issues.length) {
+      if (included(row)) {
         peers.push(row);
         kept.set(row.classId, peers);
       }
@@ -130,7 +138,30 @@ export function audit(text, classes, threshold = 0.85) {
   return { rows, issues };
 }
 
+/** Only a reviewed duplicate may override automatic exclusion. */
+export function included(row) {
+  return !row.issues.length ||
+    (row.decision === "keep" && row.issues.length === 1 && row.issues[0].code === "duplicate");
+}
+
+export function reviewCounts(result) {
+  const counts = {total: result.rows.length, exported: 0, pending: 0, kept: 0, excluded: 0};
+  for (const row of result.rows) {
+    if (included(row)) counts.exported++;
+    if (row.decision === "keep") counts.kept++;
+    else if (row.decision === "exclude") counts.excluded++;
+    else if (row.issues.length) counts.pending++;
+  }
+  return counts;
+}
+
+/** Rebuild from the current result so stale decisions cannot reappear after undo. */
+export function reviewChoices(result) {
+  return new Map(result.rows.filter(r => r.decision).map(r =>
+    [r.line, {peerLine: r.issues[0].peerLine, action: r.decision}]));
+}
+
 /** Return a new label file. Zero passing rows produce a valid empty file. */
 export function cleaned(result) {
-  return result.rows.filter(row => !row.issues.length).map(row => row.raw.trim() + "\n").join("");
+  return result.rows.filter(included).map(row => row.raw.trim() + "\n").join("");
 }

@@ -1,9 +1,9 @@
-import {audit, cleaned} from './core.js';
+import {audit, cleaned, included, reviewCounts, reviewChoices} from './core.js';
 import {fixture, names, labels} from './sample.js';
 import {compare} from './diff.js';
 
 const el=id=>document.getElementById(id);
-const canvas=document.querySelector('canvas'), g=canvas.getContext('2d');
+const canvas=el('overview'), g=canvas.getContext('2d');
 const set=(id,txt)=>{el(id).textContent=txt};
 const colors={ok:'#64efc2',warn:'#ff995b'};
 let isDiff=false, current, result, selected, all=false, overlay=true, reference=false;
@@ -14,12 +14,12 @@ function example(){
 const readPixels=c=>c.getContext('2d').getImageData(0,0,c.width,c.height);
 function calculate(input) {
   return isDiff ? compare(readPixels(input.base),readPixels(input.sample),{threshold:input.value,minArea:120}) :
-    audit(input.raw, input.names.split(/[,，]/).map(s=>s.trim()), input.value/100);
+    audit(input.raw, input.names.split(/[,，]/).map(s=>s.trim()), input.value/100, input.decisions);
 }
 function load(input) {
   const r=calculate(input);
   result=r;current=input;modes[isDiff]=input;
-  selected=isDiff?(r.boxes.length?1:null):(r.issues[0]?.line??null);
+  selected=isDiff?(r.boxes.length?1:null):(r.rows.find(pending)?.line??r.issues[0]?.line??null);
   overlay=true;reference=false;all=false;
   set('alert','');set('name',input.filename);
   set('size',input.base.width+' × '+input.base.height+' px');
@@ -31,11 +31,11 @@ function mode(diff) {
   el('labels').setAttribute('aria-pressed',!diff);
   el('diff').setAttribute('aria-pressed',diff);
   set('headline',diff?'参考图比对':'检测框标注复核');
-  set('intro',diff?'对齐两张同尺寸图片，定位装配变化。点击差异区域，切换参考图复核。':'定位重复框、越界框和异常类别。选择问题查看位置，再编辑原始标注。');
+  set('intro',diff?'对齐两张同尺寸图片，定位装配变化。点击差异区域，切换参考图复核。':'并排核对重叠框，决定哪些标注进入训练集。越界与类别错误请编辑原文。');
   set('open',diff?'导入两张图':'导入或编辑标注');
   set('threshold',diff?'颜色差异阈值':'同类框重叠阈值  ·  IoU');
-  set('save',diff?'保存对比图':'导出合格标注');
-  set('note',diff?'固定视角 · 平移补偿 ±6 px · 保留至少 120 像素的连通区域 · 结果需人工确认':'YOLO 五列检测格式 · 导出仅包含通过检查的行，疑似重复项请先复核。');
+  set('save',diff?'保存对比图':'导出标注');
+  set('note',diff?'固定视角 · 平移补偿 ±6 px · 保留至少 120 像素的连通区域 · 结果需人工确认':'YOLO 五列格式 · 待复核行不会导出。修改阈值、导入新数据或更改原文会清空复核决定。');
   load(modes[diff]??example());
 }
 function metric(label,num) {
@@ -45,25 +45,45 @@ function metric(label,num) {
 function entry(index,info,desc,good) {
   const btn=document.createElement('button'),tag=document.createElement('span');
   btn.className=good?'entry good':'entry';
+  btn.dataset.index=index;
   btn.setAttribute('aria-pressed',index===selected);
   tag.textContent=(isDiff?'#':'L')+String(index).padStart(2,'0');
   const detail=document.createElement('small');detail.textContent=desc;
   btn.append(tag,info,detail);
-  btn.onclick=()=>{
-    selected=index;reference=false;overlay=true;
-    el('entries').querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b===btn));
-    draw();
-  };
+  btn.onclick=()=>selectEntry(index);
   return btn;
 }
+const pending=r=>r.issues.length&&!r.decision;
+const lineTag=n=>'L'+String(n).padStart(2,'0');
+function revealSelection(){
+  const panel=el('entries'), btn=panel.querySelector('[aria-pressed=true]');
+  if(!btn)return;
+  const top=btn.getBoundingClientRect().top-panel.getBoundingClientRect().top;
+  if(top<0||top+btn.offsetHeight>panel.clientHeight)panel.scrollTop+=top;
+}
+function selectEntry(index){
+  selected=index;reference=false;overlay=true;
+  const panel=el('entries');
+  panel.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed','false');
+  panel.querySelector(`[data-index="${index}"]`)?.setAttribute('aria-pressed','true');
+  revealSelection();draw();
+}
+function nextPending(){
+  return result.rows.find(r=>r.line>selected&&pending(r))??result.rows.find(pending);
+}
+el('next').onclick=()=>{
+  const next=nextPending();
+  if(next)selectEntry(next.line);
+};
 const types={duplicate:'疑似重复',bounds:'超出边界',class:'未知类别',number:'坐标无效',format:'格式错误',size:'尺寸无效'};
 function list() {
   const panel=el('entries');
   const items=isDiff?result.boxes.map((b,i)=>entry(i+1,'变化区域  ·  '+b.area+' px',
     '左上角 ('+b.x+', '+b.y+')　尺寸 '+b.w+' × '+b.h,false)):
     result.rows.filter(r=>all||r.issues.length).map(r=>entry(r.line,
-      r.issues.length?r.issues.map(i=>types[i.code]).join(' / '):'通过检查',
-      r.issues.map(i=>i.message).join('，')||r.raw,!r.issues.length));
+      r.decision==='keep'?'人工保留':r.decision==='exclude'?'已排除重复框':
+        r.issues.length?r.issues.map(i=>types[i.code]).join(' / '):'通过检查',
+      r.issues.map(i=>i.message).join('，')||r.raw,included(r)));
   panel.replaceChildren(...items);
   if(!items.length){
     const p=document.createElement('p');
@@ -71,20 +91,76 @@ function list() {
     panel.append(p);
   }
   panel.scrollTop=0;
-  set('queue',isDiff?'差异区域':all?'全部标注':'待复核');
+  revealSelection();
+  set('queue',isDiff?'差异区域':all?'全部标注':'复核记录');
 }
 function update(){
   set('value',isDiff?current.value:(current.value/100).toFixed(2));
+  el('summary').hidden=isDiff;
+  el('next').hidden=isDiff;
   if(isDiff){
     el('metrics').replaceChildren(metric('水平偏移',result.dx),metric('垂直偏移',result.dy),metric('变化区域',result.boxes.length));
   }else{
-    const passed=result.rows.filter(r=>!r.issues.length).length;
-    el('metrics').replaceChildren(metric('标注行数',result.rows.length),metric('通过检查',passed),metric('待复核',result.rows.length-passed));
-    el('save').disabled=!passed;
+    const counts=reviewCounts(result);
+    el('metrics').replaceChildren(metric('标注行数',counts.total),metric('将导出',counts.exported),metric('待复核',counts.pending));
+    el('save').disabled=!counts.exported;
+    el('next').disabled=!counts.pending;
+    set('summary',`人工保留 ${counts.kept} 行　·　排除重复 ${counts.excluded} 行　·　待查 ${counts.pending} 行`);
   }
   if(isDiff)el('save').disabled=false;
   list();draw();
 }
+function drawCrop(id,row,other,color){
+  const c=el(id),ctx=c.getContext('2d'),src=current.base;
+  const w=src.width,h=src.height;
+  // Both panels share one viewport. Even a one-pixel displacement stays visible.
+  const midX=(row.x+other.x)*w/2,midY=(row.y+other.y)*h/2;
+  const spanX=(Math.abs(row.x-other.x)+Math.max(row.w,other.w))*w;
+  const spanY=(Math.abs(row.y-other.y)+Math.max(row.h,other.h))*h;
+  const zoom=.8*Math.min(c.width/Math.max(1,spanX),c.height/Math.max(1,spanY));
+  const x=c.width/2-midX*zoom,y=c.height/2-midY*zoom;
+  ctx.fillStyle='#102629';ctx.fillRect(0,0,c.width,c.height);
+  ctx.imageSmoothingEnabled=zoom<3;
+  ctx.drawImage(src,x,y,w*zoom,h*zoom);
+  if(overlay){
+    ctx.strokeStyle=color;ctx.lineWidth=4;
+    ctx.strokeRect(x+(row.x-row.w/2)*w*zoom,y+(row.y-row.h/2)*h*zoom,row.w*w*zoom,row.h*h*zoom);
+  }
+}
+function selectedDuplicate(){
+  if(isDiff)return;
+  return result.rows.find(r=>r.line===selected&&r.issues[0]?.code==='duplicate');
+}
+function reviewPanel(){
+  const row=selectedDuplicate();
+  el('review').hidden=!row;
+  if(!row)return;
+  const {peerLine,iou}=row.issues[0],peer=result.rows.find(r=>r.line===peerLine);
+  drawCrop('peer',peer,row,colors.ok);
+  drawCrop('match',row,peer,colors.warn);
+  set('peerTag',lineTag(peerLine));set('matchTag',lineTag(row.line));
+  set('pairName',`重叠对照 · IoU ${iou.toFixed(3)}`);
+  set('exclude',`仅留 ${lineTag(peerLine)}`);
+  el('undo').hidden=!row.decision;
+  el('keep').setAttribute('aria-pressed',row.decision==='keep');
+  el('exclude').setAttribute('aria-pressed',row.decision==='exclude');
+  set('hint',row.decision==='keep'?'已保留两个框，后续标注已重新检查。':
+    row.decision==='exclude'?`已排除 ${lineTag(row.line)}，原文件不变。`:
+    '同一目标只留一个框。两个目标相互遮挡时可都保留。');
+}
+function decide(action){
+  const row=selectedDuplicate();
+  if(!row)return;
+  const choices=reviewChoices(result);
+  if(action)choices.set(row.line,{peerLine:row.issues[0].peerLine,action});
+  else choices.delete(row.line);
+  result=calculate({...current,decisions:choices});
+  current.decisions=reviewChoices(result);
+  update();
+}
+el('keep').onclick=()=>decide('keep');
+el('exclude').onclick=()=>decide('exclude');
+el('undo').onclick=()=>decide(null);
 function draw() {
   const src=isDiff&&!reference?current.sample:current.base;
   const w=src.width,h=src.height;
@@ -92,7 +168,8 @@ function draw() {
   set('all',isDiff?(reference?'查看待测图':'查看参考图'):(all?'仅看问题':'查看全部'));
   set('overlay',overlay?'隐藏标记':'显示标记');
   el('legend').innerHTML=isDiff?'<b><i></i>'+(reference?'参考图':'待测图')+'</b><b><i class="warn"></i>变化区域</b>':
-    '<b><i></i>通过</b><b><i class="warn"></i>待复核</b>';
+    '<b><i></i>将导出</b><b><i class="warn"></i>不导出</b>';
+  reviewPanel();
   if(!overlay)return;
   const scale=Math.max(.4,Math.min(w/1000,h/600));
   function mark(x,y,bw,bh,idx,bad) {
@@ -117,7 +194,7 @@ function draw() {
     const ordered=[...result.rows].sort((a,b)=>Number(a.line===selected)-Number(b.line===selected));
     for(const r of ordered){
       if([r.x,r.y,r.w,r.h].some(v=>v===null)||r.w<=0||r.h<=0) continue;
-      mark((r.x-r.w/2)*w,(r.y-r.h/2)*h,r.w*w,r.h*h,r.line,r.issues.length>0);
+      mark((r.x-r.w/2)*w,(r.y-r.h/2)*h,r.w*w,r.h*h,r.line,!included(r));
     }
   }
 }
@@ -162,6 +239,7 @@ el('form').onsubmit=async e=>{
   try{
     const f=el('image').files[0],s=el('second').files[0];
     const input={...current,names:el('classes').value,raw:el('raw').value};
+    if(f||el('file').files.length||input.raw!==current.raw||input.names!==current.names)delete input.decisions;
     if(f){
       if(!isDiff&&input.raw===current.raw&&!el('file').files.length)throw Error('更换图片时，请选择对应标注文件或修改原始标注。');
       input.base=await image(f);input.filename=f.name;
@@ -189,7 +267,9 @@ el('save').onclick=()=>{
 el('report').onclick=()=>{
   const report={mode:isDiff?'compare':'yolo',image:current.filename,
     width:current.base.width,height:current.base.height,
-    ...(isDiff?{threshold:current.value,minArea:120,maxShift:6}:{iou:current.value/100,classes:current.names.split(/[,，]/).map(s=>s.trim())}),...result};
+    ...(isDiff?{threshold:current.value,minArea:120,maxShift:6}:{iou:current.value/100,
+      classes:current.names.split(/[,，]/).map(s=>s.trim()),review:reviewCounts(result),
+      exportedLines:result.rows.filter(included).map(row=>row.line)}),...result};
   download(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}),'report.json');
 };
 el('labels').onclick=()=>mode(false);el('diff').onclick=()=>mode(true);
@@ -201,7 +281,7 @@ el('all').onclick=()=>{
 };
 el('range').oninput=()=>set('value',isDiff?el('range').value:(el('range').value/100).toFixed(2));
 el('range').onchange=()=>{
-  try{load({...current,value:Number(el('range').value)})}
+  try{load({...current,value:Number(el('range').value),decisions:undefined})}
   catch(err){set('alert',err.message);el('range').value=current.value;update()}
 };
 mode(false);

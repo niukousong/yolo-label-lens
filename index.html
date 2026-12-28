@@ -22,18 +22,32 @@
   <div class="layout">
     <section class="paper">
      <div class="bar filename"><strong id="name"></strong><code id="size"></code></div>
-     <div class="viewer"><canvas width="1000" height="600" aria-label="图像与复核框，右侧列表提供文字结果"></canvas></div>
+     <div class="viewer"><canvas id="overview" width="1000" height="600" aria-label="图像与复核框，列表提供文字结果"></canvas></div>
      <div class="bar under"><div id="legend"></div><button id="overlay">隐藏标记</button></div>
+     <section id="review" aria-label="重叠框复核" hidden>
+       <div class="crops" aria-label="相同位置与比例的局部对照">
+         <figure><canvas id="peer" width="288" height="216" aria-label="较早的标注框"></canvas><figcaption id="peerTag"></figcaption></figure>
+         <figure><canvas id="match" width="288" height="216" aria-label="当前标注框"></canvas><figcaption id="matchTag"></figcaption></figure>
+       </div>
+       <div class="decision">
+         <div class="bar"><h2 id="pairName"></h2><button id="undo" class="small" hidden>撤销决定</button></div>
+         <p id="hint" role="status"></p>
+         <div class="actions"><button id="exclude" aria-pressed="false"></button><button id="keep" aria-pressed="false">保留两个框</button></div>
+       </div>
+     </section>
     </section>
     <section class="paper side">
       <div id="metrics" aria-live="polite"></div>
       <div class="settings"><label for="range" id="threshold"></label><output for="range" id="value"></output><input type="range" id="range"></div>
-      <div class="bar head"><h2 id="queue"></h2><button class="small" id="all">查看全部</button></div>
+      <div class="bar head"><h2 id="queue"></h2><div class="actions">
+        <button class="small" id="next">下一处待查</button><button class="small" id="all">查看全部</button>
+      </div></div>
       <div id="entries"></div>
+      <p id="summary" aria-live="polite" hidden></p>
       <div class="exports"><button id="report">导出报告</button><button id="save" class="primary">导出合格标注</button></div>
     </section>
   </div>
-  <footer><span id="note"></span><span>LABEL LENS　/　01</span></footer>
+  <footer><span id="note"></span><span>LABEL LENS　/　02</span></footer>
 </main>
 <dialog id="files"><form id="form">
   <div class="bar"><h2 id="dialogTitle"></h2><button type="button" id="cancel">取消</button></div>
