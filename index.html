@@ -39,7 +39,29 @@
     </section>
     <section class="paper side">
       <div id="metrics" aria-live="polite"></div>
-      <label class="structural" id="diffOption" hidden><input type="checkbox" id="diffRobust"> 实拍模式 · 抑制细碎变化</label>
+      <section id="diffOption" aria-label="拍摄校正" hidden>
+        <div class="adjust-bar"><h2>拍摄校正</h2><button class="small" id="resetCorrection">恢复原比对</button></div>
+        <div class="adjust-switches">
+          <label><input type="checkbox" id="diffRobust"> 实拍模式</label>
+          <label><input type="checkbox" id="alignPair"> 自动配准</label>
+          <label><input type="checkbox" id="adjustLight"> 光照补偿</label>
+        </div>
+        <div class="adjust-bar">
+          <details>
+            <summary>相机标定</summary>
+            <p>用同一镜头、焦距和分辨率拍摄 12–20 张不同姿态的棋盘格。用本地工具生成 JSON 后导入，核对参数再启用。</p>
+            <a href="https://github.com/niukousong/yolo-label-lens/blob/main/tools/README.md" target="_blank" rel="noreferrer">查看拍摄和标定步骤 ↗</a>
+          </details>
+          <button id="loadCamera" class="small">导入参数</button>
+          <input type="file" id="cameraFile" accept=".json,application/json" hidden>
+        </div>
+        <div id="cameraControls" hidden>
+          <label><input type="checkbox" id="applyCamera"> 镜头去畸变</label>
+          <button id="forgetCamera" class="small">移除参数</button>
+          <p id="cameraInfo"></p>
+        </div>
+        <div id="correctionStatus" role="status"></div>
+      </section>
       <div class="settings"><label for="range" id="threshold"></label><output for="range" id="value"></output><input type="range" id="range"></div>
       <div class="bar head"><h2 id="queue"></h2><div class="actions">
         <button class="small" id="next">下一处待查</button><button class="small" id="all">查看全部</button>
@@ -107,7 +129,7 @@
       </section>
     </section>
   </section>
-  <footer><span id="note"></span><span>LABEL LENS　/　04</span></footer>
+  <footer><span id="note"></span><span>LABEL LENS　/　05</span></footer>
 </main>
 <dialog id="files"><form id="form">
   <div class="bar"><h2 id="dialogTitle"></h2><button type="button" id="cancel">取消</button></div>

@@ -1,4 +1,9 @@
 Label-Lens.html
+PCB-Review.html
+run-first.csv
+run-second.csv
+__pycache__/
+*.pyc
 node_modules/
 .env*
 .DS_Store

@@ -86,12 +86,24 @@ function brightness(a, b, offset, regular, histogram) {
   }
 }
 
-function align(a, b, width, height, maxShift) {
+function align(a, b, width, height, maxShift, valid) {
   // Use the same interior reference samples for every candidate displacement.
   // Restrict the search on tiny images to keep at least 1/3 of each side.
   const mx = Math.min(maxShift, Math.floor(width / 3));
   const my = Math.min(maxShift, Math.floor(height / 3));
-  const { regular, all } = anchors(a, width, height, mx, my);
+  let { regular, all } = anchors(a, width, height, mx, my);
+  if (valid) {
+    // Keep one common support for all shifts. Padding must not become a
+    // registration target or vote in the exposure estimate.
+    const interior=i=>{
+      for (let y=-my;y<=my;y++) for (let x=-mx;x<=mx;x++)
+        if (!valid[(i>>2)+y*width+x]) return false;
+      return true;
+    };
+    regular=regular.filter(interior);
+    all=all.filter(interior);
+    if (!regular.length) return {dx:0,dy:0,bias:0};
+  }
   const histogram = new Uint32Array(511);
   if ((!mx && !my) || all.every(i => distance(a, i, a, all[0]) === 0)) {
     return { dx: 0, dy: 0, bias: brightness(a, b, 0, regular, histogram) };
@@ -152,7 +164,7 @@ function components(mask, stride, minArea) {
 
 // Reduce the common field of view to block means. Keep chromatic deviations
 // separate from brightness so neutral reflections have less influence.
-function blocks(data, width, x0, y0, w, h, step, bias) {
+function blocks(data, width, x0, y0, w, h, step, bias, valid, otherOffset) {
   const cols = Math.ceil(w / step), rows = Math.ceil(h / step);
   const result = new Float32Array(4 * cols * rows);
   let index = 0;
@@ -160,16 +172,19 @@ function blocks(data, width, x0, y0, w, h, step, bias) {
     const bottom = Math.min(h, y + step);
     for (let x = 0; x < w; x += step) {
       const right = Math.min(w, x + step);
-      let r = 0, g = 0, b = 0;
+      let r = 0, g = 0, b = 0, n = 0;
       for (let v = y; v < bottom; v++) {
         let i = 4 * ((y0 + v) * width + x0 + x);
         for (let u = x; u < right; u++, i += 4) {
+          if (valid && !(valid[i>>2] && valid[(i>>2)+otherOffset])) continue;
+          n++;
           r += Math.max(0, Math.min(255, data[i] + bias));
           g += Math.max(0, Math.min(255, data[i + 1] + bias));
           b += Math.max(0, Math.min(255, data[i + 2] + bias));
         }
       }
-      const n = (right - x) * (bottom - y), mean = (r + g + b) / 3;
+      const mean = (r + g + b) / 3;
+      if (!n) { result.fill(NaN,index,index+4); index+=4; continue; }
       result[index++] = (r - mean) / n;
       result[index++] = (g - mean) / n;
       result[index++] = (b - mean) / n;
@@ -216,17 +231,19 @@ function groupStrips(boxes) {
   return result.sort((a, b) => b.area - a.area);
 }
 
-function structuralMask(a, b, width, height, dx, dy, bias, threshold, mask) {
+function structuralMask(a, b, width, height, dx, dy, bias, threshold, mask, valid) {
   const x0 = Math.max(0, dx), y0 = Math.max(0, dy);
   const w = width - Math.abs(dx), h = height - Math.abs(dy);
   const step = Math.min(8, Math.ceil(Math.min(width, height) / 128));
   const cols = Math.ceil(w / step), rows = Math.ceil(h / step);
-  const ref = blocks(a, width, x0 - dx, y0 - dy, w, h, step, bias);
-  const test = blocks(b, width, x0, y0, w, h, step, 0);
+  const offset=dy*width+dx;
+  const ref = blocks(a, width, x0 - dx, y0 - dy, w, h, step, bias, valid, offset);
+  const test = blocks(b, width, x0, y0, w, h, step, 0, valid, -offset);
   const stride = cols + 2;
   const changed = new Uint8Array(stride * (rows + 2));
   for (let y = 0; y < rows; y++) {
     for (let x = 0; x < cols; x++) {
+      if (valid && !Number.isFinite(ref[4*(y*cols+x)]+test[4*(y*cols+x)])) continue;
       if (!nearby(ref, test, x, y, cols, rows, threshold) ||
           !nearby(test, ref, x, y, cols, rows, threshold)) changed[(y + 1) * stride + x + 1] = 1;
     }
@@ -247,7 +264,12 @@ function structuralMask(a, b, width, height, dx, dy, bias, threshold, mask) {
       if (!kept[(y + 1) * stride + x + 1]) continue;
       for (let v = y * step; v < Math.min(h, (y + 1) * step); v++) {
         const start = (y0 + v + 1) * (width + 2) + x0 + x * step + 1;
-        mask.fill(1, start, start + Math.min(step, w - x * step));
+        const n=Math.min(step,w-x*step);
+        if (!valid) mask.fill(1,start,start+n);
+        else for (let k=0;k<n;k++) {
+          const p=(y0+v)*width+x0+x*step+k;
+          if (valid[p] && valid[p-dy*width-dx]) mask[start+k]=1;
+        }
       }
     }
   }
@@ -260,7 +282,7 @@ function structuralMask(a, b, width, height, dx, dy, bias, threshold, mask) {
  * Coordinates are zero-based sample pixels. Area is the retained pixel count,
  * not the bounding rectangle's area. Reject more than 5,000 retained regions.
  */
-export function compare(reference, sample, { maxShift = 6, threshold = 42, minArea = 90, structural = false } = {}) {
+export function compare(reference, sample, { maxShift = 6, threshold = 42, minArea = 90, structural = false, fixedShift, valid } = {}) {
   validate(reference);
   validate(sample);
   const { width, height } = reference;
@@ -277,12 +299,21 @@ export function compare(reference, sample, { maxShift = 6, threshold = 42, minAr
     throw new RangeError("最小面积须为正整数");
   }
   if (typeof structural !== "boolean") throw new TypeError("结构比对选项须为布尔值");
+  if (valid!=null && (!(valid instanceof Uint8Array) || valid.length!==width*height))
+    throw RangeError('有效区域与图像尺寸不符。');
   const a = onWhite(reference.data), b = onWhite(sample.data);
-  const { dx, dy, bias } = align(a, b, width, height, maxShift);
+  // A photometrically matched reference already has its exposure corrected.
+  // Preserve the measured displacement and block grid for a fair comparison.
+  if (fixedShift && (!Number.isInteger(fixedShift.dx) || !Number.isInteger(fixedShift.dy) ||
+      Math.abs(fixedShift.dx)>maxShift || Math.abs(fixedShift.dy)>maxShift ||
+      Math.abs(fixedShift.dx)>=width || Math.abs(fixedShift.dy)>=height))
+    throw RangeError('已知平移量超限。');
+  const { dx, dy, bias } = fixedShift ? {dx:fixedShift.dx,dy:fixedShift.dy,bias:0} :
+    align(a, b, width, height, maxShift, valid);
   const stride = width + 2;
   const mask = new Uint8Array(stride * (height + 2));
   if (structural) {
-    structuralMask(a, b, width, height, dx, dy, bias, threshold, mask);
+    structuralMask(a, b, width, height, dx, dy, bias, threshold, mask, valid);
     const {boxes, changedPixels} = components(mask, stride, minArea);
     return {dx, dy, boxes: groupStrips(boxes), changedPixels};
   }
@@ -293,6 +324,7 @@ export function compare(reference, sample, { maxShift = 6, threshold = 42, minAr
     let j = 4 * (y * width + startX);
     let k = (y + 1) * stride + startX + 1;
     for (let x = startX; x < endX; x++, j += 4, k++) {
+      if (valid && !(valid[j>>2] && valid[(j-offset)>>2])) continue;
       if (distance(a, j - offset, b, j, bias) > threshold) mask[k] = 1;
     }
   }

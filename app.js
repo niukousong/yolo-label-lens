@@ -1,6 +1,9 @@
 import {audit, cleaned, included, reviewCounts, reviewChoices, parseBox} from './core.js';
 import {fixture, names, labels} from './sample.js';
 import {compare} from './diff.js';
+import {inspectBoards, calibrationProfile} from './camera.js';
+import {registerPair} from './registration.js';
+import {compensateLight} from './lighting.js';
 import {scanSplits} from './split.js';
 import {describeImage, findSimilar} from './similarity.js';
 import {analyzeLabels} from './conflicts.js';
@@ -15,15 +18,66 @@ const el=id=>document.getElementById(id);
 const canvas=el('overview'), g=canvas.getContext('2d');
 const set=(id,txt)=>{el(id).textContent=txt};
 const colors={ok:'#64efc2',warn:'#ff995b'};
-let isDiff=false, current, result, selected, all=false, overlay=true, reference=false;
+let isDiff=false, current, result, view, selected, all=false, overlay=true, reference=false;
 const modes = {};
 function example(){
   return {base:fixture(),sample:isDiff?fixture(true):null,raw:labels,names,filename:'control-board  ·  合成示例',value:isDiff?42:85};
 }
 const readPixels=c=>c.getContext('2d').getImageData(0,0,c.width,c.height);
 function calculate(input) {
-  return isDiff ? compare(readPixels(input.base),readPixels(input.sample),{threshold:input.value,minArea:120,structural:!!input.structural}) :
-    audit(input.raw, input.names.split(/[,，]/).map(s=>s.trim()), input.value/100, input.decisions);
+  if (!isDiff) {
+    view=null;
+    return audit(input.raw, input.names.split(/[,，]/).map(s=>s.trim()), input.value/100, input.decisions);
+  }
+  const left=readPixels(input.base),right=readPixels(input.sample);
+  const pair=inspectBoards(left,right,{threshold:input.value,minArea:120,structural:!!input.structural,
+    profile:input.applyCamera?input.profile:null,registration:input.registration,lighting:input.lighting},
+    {compare,registerPair,compensateLight});
+  function render({data,width,height}) {
+    const c=document.createElement('canvas');
+    c.width=width;c.height=height;
+    c.getContext('2d').putImageData(new ImageData(data,width,height),0,0);
+    return c;
+  }
+  // All overlays and crops must use the same grid as the comparison.
+  view={base:pair.reference===left?input.base:render(pair.reference),
+    sample:pair.sample===right?input.sample:render(pair.sample)};
+  return pair.result;
+}
+function showCorrection() {
+  const {profile,registration,lighting,applyCamera}=current, c=result.correction;
+  el('diffRobust').checked=!!current.structural;
+  el('alignPair').checked=!!registration;
+  el('adjustLight').checked=!!lighting;
+  el('cameraControls').hidden=!profile;
+  el('applyCamera').checked=!!applyCamera;
+  el('resetCorrection').disabled=!c;
+  set('cameraInfo',profile?profile.width+' × '+profile.height+' px · '+profile.views+' 张 · RMS '+profile.rms.toFixed(3)+' px\n仅用于当前图对，请核对相机与镜头。':'');
+  const panel=el('correctionStatus');
+  if (!c) {
+    panel.textContent='基础比对 · 平移 ±6 px 与整体亮度修正。校正选项仅影响当前精细比对。';
+    return;
+  }
+  const header=document.createElement('strong');
+  header.textContent='候选区域　原 '+c.baselineRegions+' 处 → 当前 '+result.boxes.length+' 处';
+  const pose=c.registration,light=c.lighting,lines=[];
+  if (c.camera) lines.push('已去畸变 · 报告使用校正后的待测图坐标');
+  if (pose) lines.push(pose.accepted?'已配准 · 旋转 '+pose.angleDeg.toFixed(2)+'°':
+    '配准回退 · '+pose.reason+'，沿用基础平移');
+  if (light) lines.push(light.applied?'光照已补偿 · 灰度残差 '+light.before.toFixed(1)+' → '+light.after.toFixed(1):
+    '光照未调整 · 证据不足或改善有限');
+  if (c.validFraction!=null) lines.push('共同比对区域 '+(100*c.validFraction).toFixed(1)+'% · 请复核边缘');
+  panel.replaceChildren(header,lines.join('\n'));
+  if (c.baselineRegions && !result.boxes.length) {
+    const warning=document.createElement('strong');
+    warning.className='caution';
+    warning.textContent='校正后候选全部消失，请恢复原比对，核查有无漏检。';
+    panel.append(warning);
+  }
+}
+function adjust(options) {
+  try { load({...current,...options}); }
+  catch (err) { showCorrection(); set('alert',err.message); }
 }
 function load(input) {
   const r=calculate(input);
@@ -32,10 +86,11 @@ function load(input) {
   overlay=true;reference=false;all=false;
   set('alert','');set('name',input.filename);
   set('size',input.base.width+' × '+input.base.height+' px');
-  el('diffRobust').checked=!!input.structural;
+  if(isDiff)showCorrection();
   if(isDiff)set('note',(input.structural?'实拍模式 · 按局部色彩变化复核，可能漏掉细小变化':'逐像素比对 · 最少 120 个变化像素')+
     (input.visa?' · VisA，Zou 等，CC BY 4.0，已叠加检测框':'')+' · 仅为可见外观提示');
-  if(isDiff && Math.max(Math.abs(result.dx),Math.abs(result.dy))===6)
+  const matrix=r.correction?.matrix;
+  if(isDiff && !r.correction?.registration?.accepted && Math.max(Math.abs(matrix?.[2]??r.dx),Math.abs(matrix?.[5]??r.dy))===6)
     set('alert','平移估计已到 ±6 像素搜索边界。请先核实机位和样件朝向，避免把错位当作器件变化。');
   Object.assign(el('range'),{min:isDiff?5:10,max:isDiff?200:100,value:input.value});
   update();
@@ -67,7 +122,7 @@ function mode(id) {
   set('alert','');
   if(split){
     set('headline',quality?'数据集质量报告':'训练集与验证集查重');
-    set('intro',quality?'检查全部图片与匹配标注，按优先级列出复核建议。':'比对重复图的标注，筛查相似画面。点击「精细比对」可放大查看局部变化。');
+    set('intro',quality?'检查全部图片与匹配标注，按优先级列出复核建议。':'比对重复图的标注，筛查相似画面。点「精细比对」可试用自动配准、光照补偿与相机标定。');
     set('open',quality?'下载 JSON':'导出查重报告');
     set('note','原件只读 · JSON 含文件名与相对路径 · 结果供人工复核');
     splitView??=mountSplits({scanSplits, fixture, download, parseBox, analyzeLabels, compare, inspectFiles, inspectLabel,
@@ -81,7 +136,7 @@ function mode(id) {
   const diff=id==='diff';
   isDiff=diff;
   set('headline',diff?'参考图比对':'检测框标注复核');
-  set('intro',diff?'对齐两张同尺寸图片，定位装配变化。点击差异区域，切换参考图复核。':'并排核对重叠框，决定哪些标注进入训练集。越界与类别错误请编辑原文。');
+  set('intro',diff?'点选候选区域，放大核对两张照片。候选减少时也要检查有无遗漏。':'并排核对重叠框，决定哪些标注进入训练集。越界与类别错误请编辑原文。');
   set('open',diff?'导入两张图':'导入或编辑标注');
   set('threshold',diff?'颜色差异阈值':'同类框重叠阈值  ·  IoU');
   set('save',diff?'保存对比图':'导出标注');
@@ -137,7 +192,7 @@ function list() {
   panel.replaceChildren(...items);
   if(!items.length){
     const p=document.createElement('p');
-    p.textContent=isDiff?'当前阈值下没有可见差异。':(result.rows.length?'未发现异常标注。':'没有标注行，请导入或粘贴五列文本。');
+    p.textContent=isDiff?'当前阈值下未检出候选区域，仍需人工复核。':(result.rows.length?'未发现异常标注。':'没有标注行，请导入或粘贴五列文本。');
     panel.append(p);
   }
   panel.scrollTop=0;
@@ -149,7 +204,10 @@ function update(){
   el('summary').hidden=isDiff;
   el('next').hidden=isDiff;
   if(isDiff){
-    el('metrics').replaceChildren(metric('水平偏移',result.dx),metric('垂直偏移',result.dy),metric('变化区域',result.boxes.length));
+    const c=result.correction,p=c?.registration;
+    const dx=p?.accepted?p.dx.toFixed(1):c?.matrix?.[2]??result.dx;
+    const dy=p?.accepted?p.dy.toFixed(1):c?.matrix?.[5]??result.dy;
+    el('metrics').replaceChildren(metric('水平偏移',dx),metric('垂直偏移',dy),metric('变化区域',result.boxes.length));
   }else{
     const counts=reviewCounts(result);
     el('metrics').replaceChildren(metric('标注行数',counts.total),metric('将导出',counts.exported),metric('待复核',counts.pending));
@@ -186,7 +244,7 @@ function reviewPanel(){
     const box=result.boxes[selected-1];
     el('review').hidden=!box;
     if(!box)return;
-    for(const [id,src,offsetX,offsetY] of [['peer',current.base,result.dx,result.dy],['match',current.sample,0,0]]){
+    for(const [id,src,offsetX,offsetY] of [['peer',view.base,result.dx,result.dy],['match',view.sample,0,0]]){
       const c=el(id), ctx=c.getContext('2d');
       const zoom=Math.min(c.width/(box.w+54),c.height/(box.h+54));
       ctx.fillStyle='#102629';ctx.fillRect(0,0,c.width,c.height);
@@ -230,7 +288,7 @@ el('keep').onclick=()=>decide('keep');
 el('exclude').onclick=()=>decide('exclude');
 el('undo').onclick=()=>decide(null);
 function draw() {
-  const src=isDiff&&!reference?current.sample:current.base;
+  const src=isDiff?(reference?view.base:view.sample):current.base;
   const w=src.width,h=src.height;
   canvas.width=w;canvas.height=h;g.drawImage(src,0,0);
   set('all',isDiff?(reference?'查看待测图':'查看参考图'):(all?'仅看问题':'查看全部'));
@@ -285,7 +343,7 @@ el('open').onclick=()=>{
   el('image').required=isDiff;el('second').required=isDiff;
   el('raw').value=current.raw;
   set('dialogTitle',isDiff?'导入同尺寸图片':'导入或修改标注');
-  set('instructions',isDiff?'固定视角，图片不超过 200 万像素。仅校正少量平移和整体亮度。':'保留当前图可直接编辑标注。换图时请同时加载对应的 TXT 和类别表。');
+  set('instructions',isDiff?'同一机位、同尺寸，单张不超过 200 万像素。建议勾选实拍模式，更换图对会清除镜头参数。':'保留当前图可直接编辑标注。换图时请同时加载对应的 TXT 和类别表。');
   set('imageLabel',isDiff?'参考图':'图片（可选，最多 200 万像素）');
   el('files').showModal();
   if(!isDiff&&selected){
@@ -313,7 +371,10 @@ el('form').onsubmit=async e=>{
       if(!isDiff&&input.raw===current.raw&&!el('file').files.length)throw Error('更换图片时，请选择对应标注文件或修改原始标注。');
       input.base=await image(f);input.filename=f.name;
     }
-    if(isDiff){input.sample=await image(s);input.filename=f.name+'  /  '+s.name;input.visa=false}
+    if(isDiff){
+      input.sample=await image(s);input.filename=f.name+'  /  '+s.name;input.visa=false;
+      delete input.profile;delete input.applyCamera;
+    }
     if(!el('files').open)return;
     load(input);el('files').close();
   }catch(err){set('error',err.message)}
@@ -343,7 +404,28 @@ el('report').onclick=()=>{
 };
 for(const id of ['labels','diff','splits','quality'])el(id).onclick=()=>mode(id);
 el('seeQuality').onclick=()=>mode('quality');
-el('diffRobust').onchange=()=>load({...current,structural:el('diffRobust').checked});
+el('diffRobust').onchange=()=>adjust({structural:el('diffRobust').checked});
+el('alignPair').onchange=()=>adjust({registration:el('alignPair').checked});
+el('adjustLight').onchange=()=>adjust({lighting:el('adjustLight').checked});
+el('applyCamera').onchange=()=>adjust({applyCamera:el('applyCamera').checked});
+el('forgetCamera').onclick=()=>adjust({profile:null,applyCamera:false});
+el('resetCorrection').onclick=()=>adjust({registration:false,lighting:false,applyCamera:false});
+el('loadCamera').onclick=()=>el('cameraFile').click();
+el('cameraFile').onchange=async()=>{
+  const field=el('cameraFile'), file=field.files[0], target=current, ticket=openingPair;
+  field.value='';
+  if(!file)return;
+  try {
+    if(file.size>16384)throw Error('标定文件应为 16 KiB 以内的 JSON。');
+    const text=await file.text();
+    if(target!==current||ticket!==openingPair)return;
+    const profile=calibrationProfile(JSON.parse(text),current.base.width,current.base.height);
+    adjust({profile,applyCamera:false});
+  } catch(err) {
+    if(target===current&&ticket===openingPair)
+      set('alert',(err instanceof SyntaxError?'无法解析标定 JSON。':err.message)+' 当前比对保持不变。');
+  }
+};
 el('demo').onclick=()=>el('splitView').hidden?load(example()):splitView.demo();
 el('overlay').onclick=()=>{overlay=!overlay;draw()};
 el('all').onclick=()=>{
