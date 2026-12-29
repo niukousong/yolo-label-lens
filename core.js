@@ -55,8 +55,8 @@ function parseLine(raw, line, classes) {
     issue("class", "类别编号须为整数");
   } else {
     row.classId = id;
-    if (id < 0 || id >= classes.length || !classes[id].trim()) {
-      issue("class", "类别编号未在类别表中定义");
+    if (id < 0 || (classes && (id >= classes.length || !classes[id].trim()))) {
+      issue("class", classes ? "类别编号未在类别表中定义" : "类别编号不能为负数");
     }
   }
 
@@ -70,6 +70,12 @@ function parseLine(raw, line, classes) {
     issue("bounds", "检测框超出图像边界");
   }
   return row;
+}
+
+// A dataset comparison has no class name table. Validate the numeric ID and
+// geometry without applying the single-image overlap review or dropping rows.
+export function parseBox(raw, line) {
+  return parseLine(raw, line, null);
 }
 
 function outside(center, size) {

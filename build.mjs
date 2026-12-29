@@ -8,7 +8,8 @@ const digest = text => "'sha256-" + createHash('sha256').update(text).digest('ba
 const template = await source('index.html');
 const css = await source('style.css');
 let main = await source('app.js');
-for (const file of ['core.js', 'sample.js', 'diff.js', 'split.js', 'split-view.js']) {
+for (const file of ['core.js', 'sample.js', 'diff.js', 'split.js',
+  'conflicts.js', 'similarity.js', 'split-review.js', 'split-view.js']) {
   const code = await source(file);
   // Each leaf receives its dependencies through arguments.
   if (/^import\s/m.test(code)) throw Error('Standalone build expects a leaf module: '+file);

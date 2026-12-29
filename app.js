@@ -1,7 +1,10 @@
-import {audit, cleaned, included, reviewCounts, reviewChoices} from './core.js';
+import {audit, cleaned, included, reviewCounts, reviewChoices, parseBox} from './core.js';
 import {fixture, names, labels} from './sample.js';
 import {compare} from './diff.js';
 import {scanSplits} from './split.js';
+import {describeImage, findSimilar} from './similarity.js';
+import {checkConflicts} from './conflicts.js';
+import {compareBoxes, reviewPair, exportAudit} from './split-review.js';
 import {mountSplits} from './split-view.js';
 
 const el=id=>document.getElementById(id);
@@ -37,10 +40,11 @@ function mode(id) {
   set('alert','');
   if(split){
     set('headline','训练集与验证集查重');
-    set('intro','找出两边内容完全相同的图片，即使文件名不同。只检查，不修改原件。');
+    set('intro','对照重复图上的 YOLO 标注，筛查近似画面。所有检查均在本机完成。');
     set('open','导出查重报告');
-    set('note','按原始文件字节查重 · 不检测重新编码、裁剪或连拍的近似图片 · 报告包含文件名和相对路径');
-    splitView??=mountSplits({scanSplits,fixture,download});
+    set('note','不会修改图片和标注 · 报告含文件名与相对路径 · 相似分数仅供人工复核');
+    splitView??=mountSplits({scanSplits, fixture, download, parseBox, checkConflicts, compare,
+      describeImage, findSimilar, compareBoxes, reviewPair, exportAudit});
     el('open').disabled=!splitView.canExport();
     return;
   }

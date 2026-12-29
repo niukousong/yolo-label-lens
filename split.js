@@ -19,9 +19,10 @@ async function fingerprint(file, validate, signal) {
   if (!Number.isSafeInteger(file?.size) || file.size < 0) return {reason: '无法读取文件大小'};
   if (!file.size) return {reason: '空文件'};
   if (file.size > 12 * 1024 * 1024) return {reason: '文件超过 12 MiB'};
+  let features;
   if (validate) {
     try {
-      await validate(file);
+      features = await validate(file);
     } catch {
       return {reason: '图片格式、尺寸或解码检查未通过'};
     }
@@ -36,12 +37,12 @@ async function fingerprint(file, validate, signal) {
   checkCancelled(signal);
   if (bytes?.byteLength !== file.size) return {reason: '文件读取不完整'};
   const digest = await globalThis.crypto.subtle.digest(algorithm, bytes);
-  return {hash: Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')};
+  return {features, hash: Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')};
 }
 
 // Only keep file references in the caller. Process one buffer at a time and
 // represent a many-to-many match as one group, never a list of pairings.
-export async function scanSplits(train, val, {signal, onProgress, validate} = {}) {
+export async function scanSplits(train, val, {signal, onProgress, validate, onImage} = {}) {
   checkCancelled(signal);
   if (!Array.isArray(train) || !Array.isArray(val) || !train.length || !val.length)
     throw Error('请为训练集和验证集各选择至少一张图片。');
@@ -56,13 +57,14 @@ export async function scanSplits(train, val, {signal, onProgress, validate} = {}
   for (const [split, files] of [['train', train], ['val', val]]) {
     for (const [index, file] of files.entries()) {
       const path = reportPath(file);
-      const {hash, reason} = await fingerprint(file, validate, signal);
+      const {hash, reason, features} = await fingerprint(file, validate, signal);
       checkCancelled(signal);
       if (reason) {
         skipped.push({split, index, path, reason});
         counts.skipped++;
       } else {
         counts[split]++;
+        onImage?.(split, {index, path, hash, features});
         if (split === 'train' && !byHash.has(hash))
           byHash.set(hash, {hash, bytes: file.size, train: [], val: []});
         byHash.get(hash)?.[split].push({index, path});
