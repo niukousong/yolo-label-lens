@@ -1,6 +1,8 @@
 import {audit, cleaned, included, reviewCounts, reviewChoices} from './core.js';
 import {fixture, names, labels} from './sample.js';
 import {compare} from './diff.js';
+import {scanSplits} from './split.js';
+import {mountSplits} from './split-view.js';
 
 const el=id=>document.getElementById(id);
 const canvas=el('overview'), g=canvas.getContext('2d');
@@ -26,10 +28,25 @@ function load(input) {
   Object.assign(el('range'),{min:isDiff?5:10,max:isDiff?200:100,value:input.value});
   update();
 }
-function mode(diff) {
+let splitView;
+function mode(id) {
+  for(const key of ['labels','diff','splits'])el(key).setAttribute('aria-pressed',id===key);
+  const split=id==='splits';
+  el('singleView').hidden=split;
+  el('splitView').hidden=!split;
+  set('alert','');
+  if(split){
+    set('headline','训练集与验证集查重');
+    set('intro','找出两边内容完全相同的图片，即使文件名不同。只检查，不修改原件。');
+    set('open','导出查重报告');
+    set('note','按原始文件字节查重 · 不检测重新编码、裁剪或连拍的近似图片 · 报告包含文件名和相对路径');
+    splitView??=mountSplits({scanSplits,fixture,download});
+    el('open').disabled=!splitView.canExport();
+    return;
+  }
+  el('open').disabled=false;
+  const diff=id==='diff';
   isDiff=diff;
-  el('labels').setAttribute('aria-pressed',!diff);
-  el('diff').setAttribute('aria-pressed',diff);
   set('headline',diff?'参考图比对':'检测框标注复核');
   set('intro',diff?'对齐两张同尺寸图片，定位装配变化。点击差异区域，切换参考图复核。':'并排核对重叠框，决定哪些标注进入训练集。越界与类别错误请编辑原文。');
   set('open',diff?'导入两张图':'导入或编辑标注');
@@ -210,6 +227,7 @@ async function image(file) {
   }finally{src.close()}
 }
 el('open').onclick=()=>{
+  if(!el('splitView').hidden)return splitView.exportReport();
   el('form').reset();set('error','');el('run').disabled=false;
   el('yolo').hidden=isDiff;el('pair').hidden=!isDiff;
   el('classes').disabled=isDiff;el('classes').value=current.names;
@@ -272,8 +290,8 @@ el('report').onclick=()=>{
       exportedLines:result.rows.filter(included).map(row=>row.line)}),...result};
   download(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}),'report.json');
 };
-el('labels').onclick=()=>mode(false);el('diff').onclick=()=>mode(true);
-el('demo').onclick=()=>load(example());
+for(const id of ['labels','diff','splits'])el(id).onclick=()=>mode(id);
+el('demo').onclick=()=>el('splitView').hidden?load(example()):splitView.demo();
 el('overlay').onclick=()=>{overlay=!overlay;draw()};
 el('all').onclick=()=>{
   if(isDiff){reference=!reference;draw()}
@@ -284,4 +302,4 @@ el('range').onchange=()=>{
   try{load({...current,value:Number(el('range').value),decisions:undefined})}
   catch(err){set('alert',err.message);el('range').value=current.value;update()}
 };
-mode(false);
+mode(location.hash==='#splits'?'splits':'labels');
