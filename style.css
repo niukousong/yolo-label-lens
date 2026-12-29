@@ -60,6 +60,26 @@ figure+figure figcaption{color:#ff995b}
 .decision button{padding:6px 12px;font-size:13px;white-space:nowrap}
 .decision button[aria-pressed=true]{color:#fff;background:var(--teal);border-color:var(--teal)}
 #hint{font-size:13px}
+#learningPanel{border-top:1px solid var(--line);padding:12px 20px;font-size:13px}
+#learningPanel summary{cursor:pointer;font-weight:650}
+#rankSummary{font-weight:400;color:var(--mid);margin-left:9px}
+.learning-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:12px 0}
+.rank-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+#learningPanel p{font-size:13px;line-height:1.5}
+#learningPanel select{max-width:100%;font:inherit;color:var(--ink);background:white;border:1px solid #c8d6d3;border-radius:7px;padding:5px}
+#rankOpt{cursor:pointer}
+#feedbackSelection{font-weight:600;color:var(--ink)}
+#learningPanel p+.rank-actions,#feedbackControls,.rank-actions+.rank-actions{margin-top:7px}
+.rank-actions [aria-pressed=true]{background:var(--teal);color:white;border-color:var(--teal)}
+#rankMessage{font-weight:600;color:var(--teal);overflow-wrap:anywhere}
+#rankMessage.caution{color:var(--hot)}
+#rankMessage:empty{display:none}
+#entries .entry[data-score] strong{font-size:12px;color:var(--teal);display:inline-block;margin-left:9px}
+@media(max-width:1080px) and (min-width:881px),(max-width:635px){
+  #learningPanel{padding:12px}
+  .learning-grid{grid-template-columns:1fr}
+  .rank-actions button.small{padding-inline:6px}
+}
 #undo{border:0;padding:2px 4px;text-decoration:underline;text-underline-offset:3px}
 .head .actions{width:auto;gap:6px}
 .head button{white-space:nowrap}
@@ -169,6 +189,11 @@ dialog .primary{width:100%;margin-top:15px}#error,#alert{color:#ad3a18}
 .sample-buttons button{white-space:nowrap}
 .structural{display:flex;align-items:center;padding:10px 18px;gap:5px;font-size:13px;color:var(--mid);cursor:pointer}
 #diffOption{margin:0 18px 14px;font-size:13px}
+#jumpDetection{display:none}
+@media(max-width:880px){
+  #jumpDetection{display:inline-block}
+  #diffOption{scroll-margin-top:12px}
+}
 #diffOption h2{font-size:15px}
 #diffOption summary,#diffOption label{cursor:pointer}
 #diffOption summary{color:var(--teal);font-weight:600}
@@ -181,10 +206,20 @@ dialog .primary{width:100%;margin-top:15px}#error,#alert{color:#ad3a18}
 .adjust-bar button{flex-shrink:0}
 #cameraControls{flex-wrap:wrap;margin:7px 0}
 #cameraInfo{width:100%;margin:0;white-space:pre-line}
+#inspectionControls{border-top:1px solid var(--line);padding-top:10px;margin-top:10px}
+#inspectionControls span{font-size:12px;color:var(--mid)}
+#inspectionControls .adjust-switches{justify-content:flex-start;gap:6px 24px}
+#templateControls{margin-top:6px;flex-wrap:wrap}
+#diffOption #templateStatus{font-size:12px;overflow-wrap:anywhere}
+#templateStatus:empty{display:none}
+#templateStatus.caution{color:var(--hot)}
+#diffOption label:has(input:disabled){cursor:default;color:var(--mid)}
+#diffOption details[open]{align-self:start}
+#diffOption .adjust-bar:has(details[open]){align-items:flex-start}
 #correctionStatus{padding:9px 12px;margin-top:8px;border-radius:7px;background:#eff6f3;line-height:1.65;color:#35595a;font-variant-numeric:tabular-nums;white-space:pre-line}
 #correctionStatus strong{display:block;color:var(--teal)}
 #correctionStatus .caution{color:#973911}
-#singleView:has(#diffOption:not([hidden])) #entries{min-height:105px}
+#singleView:has(#diffOption:not([hidden])) #entries{min-height:105px;max-height:228px}
 @media(max-width:375px){
   #diffOption{margin-inline:11px}
   #diffOption label{gap:3px}

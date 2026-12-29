@@ -18,7 +18,7 @@
 </div></header>
 <main class="wrap">
   <div class="bar title"><div><h1 id="headline"></h1><p id="intro"></p></div>
-  <div class="actions"><button id="demo">重载示例</button><button class="primary" id="open">导入文件</button><button id="saveHTML" class="primary" hidden disabled>下载 HTML 报告</button></div></div>
+  <div class="actions"><button id="demo">重载示例</button><button id="jumpDetection" aria-controls="diffOption" hidden>检测选项</button><button class="primary" id="open">导入文件</button><button id="saveHTML" class="primary" hidden disabled>下载 HTML 报告</button></div></div>
   <div id="alert" role="alert"></div>
   <div class="layout" id="singleView">
     <section class="paper">
@@ -36,10 +36,50 @@
          <div class="actions"><button id="exclude" aria-pressed="false"></button><button id="keep" aria-pressed="false">保留两个框</button></div>
        </div>
      </section>
+     <details id="learningPanel" hidden>
+       <summary>学习与复核 <span id="rankSummary"></span></summary>
+       <div class="learning-grid">
+         <section>
+           <div class="rank-actions">
+             <select id="rankTask" aria-label="复核任务">
+               <option value="general">通用外观</option>
+               <option value="missing">PCBA 缺件专项</option>
+             </select>
+             <label id="rankOpt" hidden><input type="checkbox" id="rankEnabled" autocomplete="off"> 按分数排序</label>
+           </div>
+           <p id="rankGuide"></p>
+           <div id="feedbackControls" hidden>
+             <p id="feedbackSelection"></p>
+             <div class="rank-actions">
+               <button id="markMissing" class="small">缺件</button>
+               <button id="markOther" class="small">其他异常</button>
+               <button id="markFalse" class="small">误报</button>
+               <button id="undoFeedback" class="small">撤销</button>
+             </div>
+           </div>
+         </section>
+         <section>
+           <strong id="feedbackCounts"></strong>
+           <p id="trainGuide"></p>
+           <div class="rank-actions">
+             <button id="trainRanker" class="small primary">本机训练</button>
+             <button id="saveRanker" class="small">保存模型</button>
+             <button id="loadRanker" class="small">导入模型</button>
+             <input id="rankFile" type="file" accept=".json,application/json" hidden>
+           </div>
+           <div class="rank-actions">
+             <button id="clearFeedback" class="small">清空反馈</button>
+             <button id="restoreRankers" class="small">恢复全部预设</button>
+           </div>
+         </section>
+       </div>
+       <p id="rankMessage" role="status"></p>
+       <p>反馈只保留在当前页面，刷新后清空。保存模型只下载参数，不包含图片和逐条反馈。</p>
+     </details>
     </section>
     <section class="paper side">
       <div id="metrics" aria-live="polite"></div>
-      <section id="diffOption" aria-label="拍摄校正" hidden>
+      <section id="diffOption" aria-label="拍摄校正和检测选项" hidden>
         <div class="adjust-bar"><h2>拍摄校正</h2><button class="small" id="resetCorrection">恢复原比对</button></div>
         <div class="adjust-switches">
           <label><input type="checkbox" id="diffRobust"> 实拍模式</label>
@@ -60,6 +100,31 @@
           <button id="forgetCamera" class="small">移除参数</button>
           <p id="cameraInfo"></p>
         </div>
+        <section id="inspectionControls" aria-labelledby="inspectionTitle">
+          <div class="adjust-bar">
+            <h2 id="inspectionTitle">检测选项</h2>
+            <span>使用时自动开启实拍与配准</span>
+          </div>
+          <div class="adjust-switches">
+            <label><input type="checkbox" id="multiscale"> 多尺度检测</label>
+            <label><input type="checkbox" id="adaptive"> 局部自适应阈值</label>
+          </div>
+          <div class="adjust-bar">
+            <details>
+              <summary>良品模板</summary>
+              <p>参考图应为良品。另选 2–8 张同型号、同机位、同尺寸的良品照片，不要加入待测图。相机和镜头设置不变时，可仅换待测图。更换整对照片或切换去畸变后需重建模板。</p>
+            </details>
+            <button id="loadTemplate" class="small">添加良品</button>
+            <input type="file" id="templateFiles" accept="image/jpeg,image/png,image/webp" multiple hidden>
+          </div>
+          <div id="templateControls" class="adjust-bar" hidden>
+            <label><input type="checkbox" id="useTemplate"> 使用良品模板</label>
+            <button id="changeSample" class="small">仅换待测图</button>
+            <input type="file" id="sampleFile" accept="image/jpeg,image/png,image/webp" hidden>
+            <button id="forgetTemplate" class="small">移除模板</button>
+          </div>
+          <p id="templateStatus" role="status"></p>
+        </section>
         <div id="correctionStatus" role="status"></div>
       </section>
       <div class="settings"><label for="range" id="threshold"></label><output for="range" id="value"></output><input type="range" id="range"></div>
@@ -129,7 +194,7 @@
       </section>
     </section>
   </section>
-  <footer><span id="note"></span><span>LABEL LENS　/　05</span></footer>
+  <footer><span id="note"></span><span>LABEL LENS　/　06</span></footer>
 </main>
 <dialog id="files"><form id="form">
   <div class="bar"><h2 id="dialogTitle"></h2><button type="button" id="cancel">取消</button></div>

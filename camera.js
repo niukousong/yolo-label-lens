@@ -84,18 +84,20 @@ export function rectify(frame, profile) {
 
 // Inverse resampling keeps the sample in place. Invalid border pixels are
 // excluded from the light fit and made identical in the two comparison frames.
-function overlap(ref,sample,matrix) {
+function overlap(ref,sample,matrix,uncertainty) {
   const {width,height}=sample;
   const [a,b,c,d,e,f]=matrix, det=a*e-b*d;
   if (!matrix.every(Number.isFinite) || Math.abs(det-1)>.001) throw Error('配准矩阵无效。');
   const left=new Uint8ClampedArray(ref.data.length), right=sample.data.slice();
   const mask=new Uint8Array(width*height);
+  const spread=uncertainty?new Uint8Array(mask.length):null;
   let pixels=0;
   for (let y=0;y<height;y++) for (let x=0;x<width;x++) {
     const u=((x-c)*e-(y-f)*b)/det, v=((y-f)*a-(x-c)*d)/det;
     const p=y*width+x, i=4*p;
     if ((!sample.valid || sample.valid[p]) && writePixel(left,i,ref.data,width,height,u,v,ref.valid)) {
       mask[p]=1;
+      if (spread) spread[p]=uncertainty[Math.round(v)*width+Math.round(u)];
       pixels++;
     } else {
       for (let k=i;k<i+3;k++) left[k]=right[k]=44;
@@ -103,23 +105,54 @@ function overlap(ref,sample,matrix) {
     }
   }
   if (pixels<.5*mask.length) throw Error('共同有效画面不足一半，请核实两张照片和标定参数。');
-  return {reference:{width,height,data:left},sample:{width,height,data:right},mask,fraction:pixels/mask.length};
+  return {reference:{width,height,data:left},sample:{width,height,data:right},mask,spread,fraction:pixels/mask.length};
+}
+
+// A cached template only belongs to this exact anchor and lens space.
+// Keep the pixels out of exported results and avoid recalibration on slider changes.
+const prepared=new WeakMap();
+function profileKey(frame,profile) {
+  return profile ? JSON.stringify(calibrationProfile(profile,frame.width,frame.height)) : '';
+}
+
+export function prepareTemplate(anchor,extras,profile,{buildTemplate,registerPair}) {
+  if (!Array.isArray(extras)||extras.length<2||extras.length>8)
+    throw RangeError('请选择 2 到 8 张额外良品。');
+  const transform=frame=>profile?rectify(frame,profile):opaque(frame);
+  const model=buildTemplate(transform(anchor),extras.map(transform),{registerPair,warp:overlap});
+  prepared.set(model,{anchor:anchor.data.slice(),key:profileKey(anchor,profile)});
+  return model;
+}
+
+function checkTemplate(model,left,profile) {
+  const stored=prepared.get(model);
+  if (!stored || model.image.width!==left.width || model.image.height!==left.height ||
+      stored.key!==profileKey(left,profile))
+    throw Error('良品模板与当前相机或图像尺寸不符，请重新建立。');
+  for (let i=0;i<left.data.length;i++) if (left.data[i]!==stored.anchor[i])
+    throw Error('参考图已经改变，请重新建立良品模板。');
 }
 
 // Keep the old comparator byte-for-byte unchanged when no correction is used.
 // No calibration grid, image buffer or file path is included in result.
 export function inspectBoards(left,right,options,algorithms) {
-  const {compare,registerPair,compensateLight}=algorithms;
-  const {profile,registration=false,lighting=false,structural=true,threshold=42,minArea=120}=options;
-  const params={threshold,minArea,structural};
+  const {compare,registerPair,compensateLight,detectChanges}=algorithms;
+  const {profile,registration=false,lighting=false,structural=true,threshold=42,minArea=120,
+    template=null,adaptive=false,multiscale=false}=options;
+  const enhanced=!!(template||adaptive||multiscale);
+  const params={threshold,minArea,structural:enhanced||structural};
   const baseline=compare(left,right,params);
   const plain={reference:left,sample:right,result:baseline};
-  if (!profile && !registration && !lighting) return plain;
+  if (!profile && !registration && !lighting && !enhanced) return plain;
+  if (template) checkTemplate(template,left,profile);
   const ref=profile ? rectify(left,profile) : opaque(left);
   const sample=profile ? rectify(right,profile) : opaque(right);
-  const pose=registration ? registerPair(ref,sample) : null;
+  // Estimate exactly the same anchor pose for all arms, including the template.
+  const pose=registration||enhanced ? registerPair(ref,sample) : null;
   const correction={baselineRegions:baseline.boxes.length,registration:pose,lighting:null,
     coordinates:profile?'rectified-sample':'sample',camera:profile?calibrationProfile(profile,left.width,left.height):null};
+  if (enhanced) correction.inspection={multiscale,adaptive,template:template?.stats??null,
+    applied:pose.accepted,reason:pose.reason,scales:[],minArea};
   const translated=profile && !pose?.accepted ? compare(ref,sample,{...params,valid:ref.valid}) : baseline;
   // For a rejected registration use the original alignment. With no other
   // active correction we can reuse the original result without resampling.
@@ -127,7 +160,8 @@ export function inspectBoards(left,right,options,algorithms) {
     return {...plain,result:{...baseline,correction}};
   const {dx,dy}=translated;
   const matrix=pose?.accepted ? pose.matrix : [1,0,dx,0,1,dy];
-  const pair=overlap(ref,sample,matrix);
+  const active=pose?.accepted?template:null;
+  const pair=overlap(active?.image??ref,sample,matrix,active?.spread);
   const light=lighting ? compensateLight(pair.reference,pair.sample,pair.mask) : null;
   correction.lighting=light?.stats ?? null;
   if (!pose?.accepted && !profile && !light?.stats.applied)
@@ -147,6 +181,13 @@ export function inspectBoards(left,right,options,algorithms) {
     return {reference:restored,sample,result:{...result,correction}};
   }
   correction.matrix=matrix;
+  if (pose?.accepted && (multiscale||adaptive)) {
+    const {boxes,changedPixels,stats}=detectChanges(reference,pair.sample,{
+      threshold,minArea,multiscale,adaptive,valid:pair.mask,spread:pair.spread});
+    Object.assign(correction.inspection,stats);
+    return {reference,sample:pair.sample,result:{dx:0,dy:0,boxes,changedPixels,correction}};
+  }
+  if (active) correction.inspection.scales=[Math.min(8,Math.ceil(Math.min(ref.width,ref.height)/128))];
   const result=compare(reference,pair.sample,{...params,maxShift:0,valid:pair.mask,
     fixedShift:light?.stats.applied ? {dx:0,dy:0} : undefined});
   return {reference,sample:pair.sample,result:{...result,correction}};

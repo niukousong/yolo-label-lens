@@ -8,7 +8,8 @@ const digest = text => "'sha256-" + createHash('sha256').update(text).digest('ba
 const template = await source('index.html');
 const css = await source('style.css');
 let main = await source('app.js');
-for (const file of ['core.js', 'sample.js', 'diff.js', 'camera.js', 'registration.js', 'lighting.js', 'split.js', 'visa.js',
+for (const file of ['core.js', 'sample.js', 'diff.js', 'camera.js', 'registration.js', 'lighting.js',
+  'template.js', 'inspection.js', 'learning.js', 'review-models.js', 'split.js', 'visa.js',
   'image-quality.js', 'quality.js', 'quality-report.js', 'conflicts.js',
   'similarity.js', 'split-review.js', 'split-view.js']) {
   let code = await source(file);

@@ -1,7 +1,9 @@
 Label-Lens.html
 PCB-Review.html
-run-first.csv
-run-second.csv
+Inspection-Review.html
+run-*.json
+run-*.csv
+run-models.js
 __pycache__/
 *.pyc
 node_modules/
