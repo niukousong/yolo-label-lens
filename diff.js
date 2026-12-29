@@ -150,13 +150,117 @@ function components(mask, stride, minArea) {
   return { boxes, changedPixels };
 }
 
+// Reduce the common field of view to block means. Keep chromatic deviations
+// separate from brightness so neutral reflections have less influence.
+function blocks(data, width, x0, y0, w, h, step, bias) {
+  const cols = Math.ceil(w / step), rows = Math.ceil(h / step);
+  const result = new Float32Array(4 * cols * rows);
+  let index = 0;
+  for (let y = 0; y < h; y += step) {
+    const bottom = Math.min(h, y + step);
+    for (let x = 0; x < w; x += step) {
+      const right = Math.min(w, x + step);
+      let r = 0, g = 0, b = 0;
+      for (let v = y; v < bottom; v++) {
+        let i = 4 * ((y0 + v) * width + x0 + x);
+        for (let u = x; u < right; u++, i += 4) {
+          r += Math.max(0, Math.min(255, data[i] + bias));
+          g += Math.max(0, Math.min(255, data[i + 1] + bias));
+          b += Math.max(0, Math.min(255, data[i + 2] + bias));
+        }
+      }
+      const n = (right - x) * (bottom - y), mean = (r + g + b) / 3;
+      result[index++] = (r - mean) / n;
+      result[index++] = (g - mean) / n;
+      result[index++] = (b - mean) / n;
+      result[index++] = mean / n;
+    }
+  }
+  return result;
+}
+
+function nearby(a, b, x, y, cols, rows, threshold) {
+  const i = 4 * (y * cols + x);
+  for (let v = Math.max(0, y - 1); v <= Math.min(rows - 1, y + 1); v++) {
+    for (let u = Math.max(0, x - 1); u <= Math.min(cols - 1, x + 1); u++) {
+      const j = 4 * (v * cols + u);
+      const color = Math.max(Math.abs(a[i] - b[j]), Math.abs(a[i + 1] - b[j + 1]),
+        Math.abs(a[i + 2] - b[j + 2]));
+      const light = Math.abs(a[i + 3] - b[j + 3]);
+      if (Math.min(255, Math.max(1.5 * color, 0.5 * light)) <= threshold) return true;
+    }
+  }
+  return false;
+}
+
+// A single change can leave parallel strips where part of a surface still
+// matches. Join nearby strips with substantial overlap along their long side.
+function groupStrips(boxes) {
+  const result = [];
+  const parallel = (overlap, across, length) => overlap >= length / 2 && -across <= overlap / 3;
+  for (const source of boxes) {
+    let box = source;
+    for (let i = result.length - 1; i >= 0; i--) {
+      const other = result[i];
+      const right = Math.max(box.x + box.w, other.x + other.w);
+      const bottom = Math.max(box.y + box.h, other.y + other.h);
+      const x = Math.min(box.x, other.x), y = Math.min(box.y, other.y);
+      const overlapX = box.w + other.w - (right - x), overlapY = box.h + other.h - (bottom - y);
+      if (!parallel(overlapY, overlapX, Math.min(box.h, other.h)) &&
+          !parallel(overlapX, overlapY, Math.min(box.w, other.w))) continue;
+      box = {x, y, w: right - x, h: bottom - y, area: box.area + other.area};
+      result.splice(i, 1);
+    }
+    result.push(box);
+  }
+  return result.sort((a, b) => b.area - a.area);
+}
+
+function structuralMask(a, b, width, height, dx, dy, bias, threshold, mask) {
+  const x0 = Math.max(0, dx), y0 = Math.max(0, dy);
+  const w = width - Math.abs(dx), h = height - Math.abs(dy);
+  const step = Math.min(8, Math.ceil(Math.min(width, height) / 128));
+  const cols = Math.ceil(w / step), rows = Math.ceil(h / step);
+  const ref = blocks(a, width, x0 - dx, y0 - dy, w, h, step, bias);
+  const test = blocks(b, width, x0, y0, w, h, step, 0);
+  const stride = cols + 2;
+  const changed = new Uint8Array(stride * (rows + 2));
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) {
+      if (!nearby(ref, test, x, y, cols, rows, threshold) ||
+          !nearby(test, ref, x, y, cols, rows, threshold)) changed[(y + 1) * stride + x + 1] = 1;
+    }
+  }
+
+  // Retain only changed blocks belonging to an almost solid 3 × 3 patch.
+  // Paint their actual footprint to clip the last partial row and column.
+  const kept = new Uint8Array(changed.length);
+  const offsets = [-stride - 1, -stride, -stride + 1, -1, 0, 1, stride - 1, stride, stride + 1];
+  for (let i = 0; i < changed.length; i++) {
+    if (!changed[i]) continue;
+    let support = 0;
+    for (const delta of offsets) support += changed[i + delta];
+    if (support >= 8) for (const delta of offsets) kept[i + delta] = changed[i + delta];
+  }
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) {
+      if (!kept[(y + 1) * stride + x + 1]) continue;
+      for (let v = y * step; v < Math.min(h, (y + 1) * step); v++) {
+        const start = (y0 + v + 1) * (width + 2) + x0 + x * step + 1;
+        mask.fill(1, start, start + Math.min(step, w - x * step));
+      }
+    }
+  }
+}
+
 /**
  * dx/dy translate the reference into the sample. Only overlapping pixels count.
- * A pixel differs if ANY compensated channel exceeds threshold (strict >).
+ * By default a pixel differs if ANY compensated channel exceeds threshold.
+ * Structural mode estimates the area of coherent blocks and can miss fine defects.
  * Coordinates are zero-based sample pixels. Area is the retained pixel count,
  * not the bounding rectangle's area. Reject more than 5,000 retained regions.
  */
-export function compare(reference, sample, { maxShift = 6, threshold = 42, minArea = 90 } = {}) {
+export function compare(reference, sample, { maxShift = 6, threshold = 42, minArea = 90, structural = false } = {}) {
   validate(reference);
   validate(sample);
   const { width, height } = reference;
@@ -172,10 +276,16 @@ export function compare(reference, sample, { maxShift = 6, threshold = 42, minAr
   if (!Number.isSafeInteger(minArea) || minArea < 1) {
     throw new RangeError("最小面积须为正整数");
   }
+  if (typeof structural !== "boolean") throw new TypeError("结构比对选项须为布尔值");
   const a = onWhite(reference.data), b = onWhite(sample.data);
   const { dx, dy, bias } = align(a, b, width, height, maxShift);
   const stride = width + 2;
   const mask = new Uint8Array(stride * (height + 2));
+  if (structural) {
+    structuralMask(a, b, width, height, dx, dy, bias, threshold, mask);
+    const {boxes, changedPixels} = components(mask, stride, minArea);
+    return {dx, dy, boxes: groupStrips(boxes), changedPixels};
+  }
   const startX = Math.max(0, dx), endX = Math.min(width, width + dx);
   const startY = Math.max(0, dy), endY = Math.min(height, height + dy);
   const offset = 4 * (dy * width + dx);

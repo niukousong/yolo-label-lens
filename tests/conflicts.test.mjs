@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {parseBox} from '../core.js';
-import {checkConflicts} from '../conflicts.js';
+import {analyzeLabels, checkConflicts} from '../conflicts.js';
 
 const object = '0 .25 .50 .20 .30';
 const second = '21 .7 .7 .3 .3';
@@ -115,4 +115,99 @@ test('progress and cancellation respect group boundaries and abort an in-flight 
     return new ArrayBuffer(0);
   }};
   await assert.rejects(check([file], [], group, {signal: next.signal}), {name: 'AbortError'});
+});
+
+test('full scan reads each pair once, prioritizes duplicate groups and preserves image order', async () => {
+  const reads = [], progress = [];
+  const tracked = (name, content) => {
+    const bytes = new TextEncoder().encode(content);
+    return {name, size: bytes.length, async arrayBuffer() {
+      reads.push(name);
+      return bytes.buffer;
+    }};
+  };
+  const copies = {train: [image('a.png', 1)], val: [image('b.jpg', 0)]};
+  const images = {train: [image('zero.png', 0), ...copies.train],
+    val: [...copies.val, image('broken.webp', 2)]};
+  const labels = {train: [tracked('zero.txt', ''), tracked('a.txt', object)],
+    val: [tracked('b.txt', second), tracked('broken.txt', 'x'), tracked('meta.txt', 'ignored')]};
+  const {reviews, items, orphans} = await analyzeLabels([copies], labels, {
+    images, parseBox, onProgress: (done, total) => progress.push([done, total])
+  });
+  assert.deepEqual(reads, ['a.txt', 'b.txt', 'zero.txt', 'broken.txt']);
+  assert.deepEqual(progress, [[1, 4], [2, 4], [3, 4], [4, 4]]);
+  assert.deepEqual(orphans, [{split: 'val', path: 'meta.txt'}]);
+  assert.equal(reviews[0].status, 'conflict');
+  assert.deepEqual(items.map(i => [i.split, i.index, i.status, i.variant, i.count]), [
+    ['train', 0, 'ok', null, 0], ['train', 1, 'ok', 1, 1],
+    ['val', 0, 'ok', 2, 1], ['val', 2, 'invalid', null, null]
+  ]);
+  assert.match(items[3].reason, /第 1 行/);
+  assert.equal(items[3].labelPath, 'broken.txt');
+});
+
+test('unselected labels differ from missing matches, and a rescan cannot reuse old results', async () => {
+  const labels = {train: [txt('a.txt')], val: []};
+  const options = {images: group, parseBox};
+  const first = await analyzeLabels([group], labels, options);
+  const missing = await analyzeLabels([group], {...labels, val: [txt('other.txt')]}, options);
+  const next = await analyzeLabels([group], {...labels, val: [txt('b.txt')]}, options);
+  assert.equal(first.items[1].status, 'unselected');
+  assert.equal(first.reviews[0].items[1].status, 'missing');
+  assert.equal(missing.items[1].status, 'missing');
+  assert.equal(next.reviews[0].status, 'consistent');
+  assert.equal(next.items[1].count, 1);
+  assert.equal(first.items[1].count, null);
+  assert.deepEqual(first.reviews, await checkConflicts([group], labels, options));
+});
+
+test('orphans use relative paths and exclude skipped images and ambiguous matches', async () => {
+  const images = {train: [image('line/a.jpg', 2), image('line/b.png', 3)], val: []};
+  const imageFiles = {train: ['a.png', 'bad.webp', 'a.jpg', 'b.png'].map(name =>
+    txt('private-images/line/' + name)), val: []};
+  let reads = 0;
+  const train = ['a.txt', 'bad.txt', 'b.txt', 'b.TXT', 'c.txt', 'c.json'].map(name => ({
+    name, webkitRelativePath: 'private-labels/line/' + name, size: 0,
+    async arrayBuffer() { reads++; throw Error(); }
+  }));
+  train.push(txt('secret/../s.txt'));
+  const result = await analyzeLabels([], {train, val: []}, {images, imageFiles, parseBox});
+  assert.equal(reads, 0);
+  assert.deepEqual(result.orphans, [{split: 'train', path: 'line/c.txt'}]);
+  assert.deepEqual(result.items.map(i => i.status), ['ambiguous', 'ambiguous']);
+  assert.doesNotMatch(JSON.stringify(result), /private|secret/);
+});
+
+test('full label scan enforces TXT count and aborts before continuing to another image', async () => {
+  const controller = new AbortController();
+  const labels = {train: [txt('a.txt')], val: [txt('b.txt')]};
+  const options = {parseBox, images: group, signal: controller.signal};
+  for (const side of ['train', 'val']) {
+    await assert.rejects(analyzeLabels([], {...labels, [side]: Array(5001).fill(txt('t.txt'))}, options), /5000/);
+  }
+  let done = 0;
+  await assert.rejects(analyzeLabels([], labels, {...options, onProgress(n) {
+    done = n;
+    controller.abort();
+  }}), {name: 'AbortError'});
+  assert.equal(done, 1);
+  await assert.rejects(analyzeLabels([], labels, options), {name: 'AbortError'});
+});
+
+test('duplicate and unique images share byte and box budgets without double charging copies', async () => {
+  const run = async (count, text) => {
+    const bytes = new TextEncoder().encode(text);
+    const label = i => ({name: i + '.txt', size: bytes.length, async arrayBuffer() { return bytes.buffer; }});
+    const train = Array.from({length: count}, (_, i) => image(i + '.png', i));
+    const images = {train, val: [image('v.png', 0)]};
+    const copies = {train: train.slice(-1), val: images.val};
+    const labels = {train: train.map((_, i) => label(i)), val: [label('v')]};
+    const result = await analyzeLabels([copies], labels, {images, parseBox});
+    assert.equal(result.reviews[0].status, 'consistent');
+    assert.equal(result.items.filter(i => i.status === 'ok').length, count);
+    assert.equal(result.items[count - 2].status, 'invalid');
+    return result.items[count - 2].reason;
+  };
+  assert.match(await run(16, object.padEnd(2 * 1024 * 1024)), /32 MiB/);
+  assert.match(await run(40, (object + '\n').repeat(5000)), /20 万/);
 });

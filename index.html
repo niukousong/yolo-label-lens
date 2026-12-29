@@ -4,7 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src blob: 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src blob: data: 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23102c30'/%3E%3Cpath d='M5 12V5H12M20 5H27V12M27 20V27H20M12 27H5V20' stroke='%2375e6be' stroke-width='3' fill='none'/%3E%3Ccircle cx='16' cy='16' r='5' fill='white'/%3E%3C/svg%3E">
 <title>Label Lens · 视觉复核台</title>
 <link rel="stylesheet" href="style.css">
 <script type="module" src="app.js"></script>
@@ -12,12 +13,12 @@
 <body>
 <header><div class="wrap bar">
   <strong class="brand"><svg viewBox="0 0 32 32" width="31" height="31" aria-hidden="true"><path d="M3 11V4H11M21 4H29V11M29 21V28H21M11 28H3V21" stroke="currentColor" stroke-width="3" fill="none"/><circle cx="16" cy="16" r="6" fill="currentColor"/></svg>Label Lens</strong>
-  <nav aria-label="工作模式"><button id="labels" aria-pressed="true">YOLO 标注检查</button><button id="diff" aria-pressed="false">参考图比对</button><button id="splits" aria-pressed="false">数据集查重</button></nav>
+  <nav aria-label="工作模式"><button id="splits" aria-pressed="true">数据集查重</button><button id="quality" aria-pressed="false">质量报告</button><button id="labels" aria-pressed="false">标注检查</button><button id="diff" aria-pressed="false">装配比对</button></nav>
   <span class="local"><i></i>仅在本机处理</span>
 </div></header>
 <main class="wrap">
   <div class="bar title"><div><h1 id="headline"></h1><p id="intro"></p></div>
-  <div class="actions"><button id="demo">重载示例</button><button class="primary" id="open">导入文件</button></div></div>
+  <div class="actions"><button id="demo">重载示例</button><button class="primary" id="open">导入文件</button><button id="saveHTML" class="primary" hidden disabled>下载 HTML 报告</button></div></div>
   <div id="alert" role="alert"></div>
   <div class="layout" id="singleView">
     <section class="paper">
@@ -38,6 +39,7 @@
     </section>
     <section class="paper side">
       <div id="metrics" aria-live="polite"></div>
+      <label class="structural" id="diffOption" hidden><input type="checkbox" id="diffRobust"> 实拍模式 · 抑制细碎变化</label>
       <div class="settings"><label for="range" id="threshold"></label><output for="range" id="value"></output><input type="range" id="range"></div>
       <div class="bar head"><h2 id="queue"></h2><div class="actions">
         <button class="small" id="next">下一处待查</button><button class="small" id="all">查看全部</button>
@@ -51,27 +53,29 @@
     <div class="paper split-main">
       <div class="bar split-header">
         <h2>图片与标注 <span id="splitSample">合成示例</span></h2>
-        <button class="small" id="clearSplits">清空选择</button>
+        <div class="sample-buttons"><button id="swapSample" class="small">合成示例</button><button class="small" id="clearSplits">清空选择</button></div>
       </div>
       <div class="split-sources" id="splitSources"></div>
       <div id="pairBar" hidden>
         <strong id="pairStatus"></strong>
-        <button id="toggleBoxes" class="small" aria-pressed="true">隐藏差异框</button>
+        <div class="sample-buttons"><button id="inspectPair" class="small" hidden>精细比对</button><button id="toggleBoxes" class="small" aria-pressed="true">隐藏差异框</button></div>
       </div>
       <div class="split-previews" id="splitPreviews" hidden>
         <figure><canvas id="trainPreview" width="720" height="450" aria-label="左图预览"></canvas><figcaption id="trainTag">TRAIN</figcaption></figure>
         <figure><canvas id="valPreview" width="720" height="450" aria-label="右图预览"></canvas><figcaption id="valTag">VAL</figcaption></figure>
       </div>
       <div class="split-paths" id="splitPaths" hidden></div>
+      <section id="pairCrops" hidden aria-label="按变化面积排序的局部对照"></section>
       <div id="splitEmpty" role="status"></div>
       <div id="splitProgress" hidden>
         <label for="scanMeter" id="scanLabel"></label><progress id="scanMeter"></progress>
         <button id="stopScan" class="small">停止检查</button>
       </div>
       <p id="splitTip"></p>
+      <p id="credit" hidden><a href="https://github.com/amazon-science/spot-diff" target="_blank" rel="noopener noreferrer">VisA · PCB4</a>　Zou 等　© Amazon.com, Inc. or its affiliates　<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>　重新分组，掩码转框，叠加比对结果</p>
     </div>
     <section class="paper split-side">
-      <div class="bar head"><h2>检查结果</h2><span id="groupSummary" role="status"></span></div>
+      <div class="bar head"><h2>检查结果</h2><span id="groupSummary" role="status"></span><button class="small" id="seeQuality">质量报告 ↗</button></div>
       <div id="splitMetrics" role="group" aria-label="按检查结果筛选">
         <button id="tabExact" aria-pressed="true">重复图组<strong>—</strong></button>
         <button id="tabConflict" aria-pressed="false">标注冲突<strong>—</strong></button>
@@ -82,13 +86,28 @@
         <input type="range" min="85" max="100" step="0.1" value="95" id="minScore">
       </div>
       <p id="splitNotice" aria-live="polite"></p>
-      <div id="splitGroups" aria-label="选择重复组"></div>
+      <label class="structural" id="pairOption" hidden><input type="checkbox" id="pairRobust" checked> 实拍模式 · 抑制细碎变化</label>
+      <div id="splitGroups" aria-label="选择图片组"></div>
       <div id="resultPages" hidden><button id="prevGroups" class="small">上一页</button><span id="pageNumber"></span><button id="nextGroups" class="small">下一页</button></div>
       <details id="splitErrors" hidden><summary id="skipSummary"></summary><ul id="skipList"></ul></details>
       <div class="split-help"><strong id="helpTitle">如何处理？</strong><p id="splitHelp"></p></div>
     </section>
+    <section id="qualityView" hidden aria-label="数据集质量分析">
+      <div id="qualityBody"></div>
+      <section id="qualityTools" hidden>
+        <details class="paper q-context" id="fieldNotes"><summary>补充现场记录 <span>选填 · 批次、工位与采集条件</span></summary>
+          <div class="fields">
+            <label>批次或工单<input id="batch" maxlength="100" placeholder="例如 A-12"></label>
+            <label>工位或相机<input id="station" maxlength="100" placeholder="例如 2 号工位 / 顶视"></label>
+            <label>光源与曝光<input id="lighting" maxlength="140" placeholder="例如 环形白光，曝光 6 ms"></label>
+            <label>测试条件与复测备注<input id="conditions" maxlength="240" placeholder="环境温度、负载、仪器实测值等"></label>
+          </div>
+        </details>
+        <div class="q-share"><label><input type="checkbox" id="includeDetails"> HTML 报告包含文件名、相对路径与现场记录</label><p>默认隐藏以上信息。JSON 保留相对路径。两份报告均不附原图或标注原文。</p></div>
+      </section>
+    </section>
   </section>
-  <footer><span id="note"></span><span>LABEL LENS　/　03</span></footer>
+  <footer><span id="note"></span><span>LABEL LENS　/　04</span></footer>
 </main>
 <dialog id="files"><form id="form">
   <div class="bar"><h2 id="dialogTitle"></h2><button type="button" id="cancel">取消</button></div>

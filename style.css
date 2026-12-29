@@ -109,6 +109,11 @@ dialog .primary{width:100%;margin-top:15px}#error,#alert{color:#ad3a18}
 .split-paths>div{min-width:0;overflow-wrap:anywhere;font-size:14px}
 .split-paths select{display:block;width:100%;margin:4px 0;padding:5px;background:white;color:var(--ink);border:1px solid #c8d6d3;border-radius:6px;font:inherit}
 .split-paths small,.split-paths summary{display:block;font-size:13px;color:var(--mid);margin-top:3px}
+.sample-label{float:right;margin-top:3px}
+@media(max-width:590px){
+ .split-paths>div:has(.sample-label){display:flex;flex-direction:column;align-items:start}
+ .sample-label{order:2;padding-inline:6px}
+}
 .split-paths summary{display:list-item;color:var(--teal);cursor:pointer}
 .split-paths .issue,#splitGroups .issue{color:var(--hot)}
 .split-previews figure{background:#1b3336;outline:1px solid #b0cfc826}
@@ -159,4 +164,100 @@ dialog .primary{width:100%;margin-top:15px}#error,#alert{color:#ad3a18}
  nav button{padding-inline:1px;font-size:13px}
  .split-paths li{font-size:12px}
  .split-sources section{align-content:start}
+}
+.sample-buttons,.q-meta,.q-heading,.q-share,.q-context summary{display:flex;align-items:center;gap:8px;justify-content:space-between}
+.sample-buttons button{white-space:nowrap}
+.structural{display:flex;align-items:center;padding:10px 18px;gap:5px;font-size:13px;color:var(--mid);cursor:pointer}
+#pairOption{padding:0 18px 12px}
+input[type=checkbox]{accent-color:var(--teal)}
+#credit{padding:0 20px 12px;margin:0;font-size:12px}
+#credit a,summary{color:var(--teal)}
+#pairBar .sample-buttons{flex-wrap:wrap}
+#pairBar strong{min-width:0}
+#splitView.quality-open{display:block}
+.quality-open :is(.split-side,#splitPaths,#pairBar,#splitPreviews,#splitTip,#credit,#pairCrops){display:none}
+#pairCrops{padding:0 20px 12px}
+#pairCrops>div{display:flex;align-items:center;justify-content:space-between;gap:10px}
+#pairCrops>div:first-child{padding:0 0 7px;font-size:13px}
+#pairCrops span{color:var(--mid);font-size:12px}
+#pairCrops>div>div{display:flex;gap:2px;max-width:32.4%;min-width:0;overflow:hidden;border-radius:6px;background:#102629}
+#pairCrops canvas{width:calc(50% - 1px);max-width:145px}
+#pairCrops canvas:first-child{border-bottom:3px solid #25b7a1}
+#pairCrops canvas+canvas{border-bottom:3px solid #ed9455}
+@media(max-width:590px){
+ #pairCrops{padding:0 12px 10px}
+ #pairCrops>div+div{overflow-x:auto;scroll-snap-type:x mandatory}
+ #pairCrops>div>div{min-width:66%;scroll-snap-align:start}
+}
+.quality-open .split-sources{gap:24px;padding-block:12px}
+.quality-open .split-sources section div{display:flex;width:auto;margin:0 0 0 auto}
+.quality-open .split-sources button{padding:5px 8px}
+.quality-open .split-sources section+section{border-left:1px solid var(--line);padding-left:20px}
+#qualityView{font-size:14px;font-variant-numeric:tabular-nums}
+#qualityBody,#qualityTools{display:grid;gap:14px;margin-top:14px}
+#qualityBody:empty{margin:0}
+.q-meta{color:var(--mid);font-size:13px;margin-inline:3px}
+.q-cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;padding:17px 0}
+.q-cards div{padding:0 24px}
+.q-cards div+div{border-left:1px solid var(--line)}
+.q-cards span{color:var(--mid);font-weight:500}
+.q-cards strong{display:block;font-size:29px;line-height:1.45;letter-spacing:-1px}
+.q-cards div:nth-child(2) strong{color:var(--teal)}
+.q-cards small,.q-heading span,.q-context span,.q-share p{font-size:13px;color:var(--mid);font-weight:400}
+.q-columns{display:grid;grid-template-columns:minmax(0,1.06fr) minmax(0,1fr);gap:14px}
+.q-panel{padding:17px 21px;min-width:0}
+.q-panel p,.q-notes p{font-size:13px;line-height:1.65}
+.q-panel p{margin:10px 0 0}
+.q-panel table{font-size:13px;border-collapse:collapse;width:100%;margin-top:10px;overflow-wrap:anywhere;table-layout:fixed}
+.q-panel th,.q-panel td{border-bottom:1px solid #e9efed;padding:6px 2px;text-align:left}
+.q-panel th{color:var(--mid);font-weight:500}
+.q-panel th:first-child{width:32%}
+.q-panel td:not(:first-child){font-variant-numeric:tabular-nums}
+.q-panel svg{width:95%}
+.q-panel ol{padding-left:21px;margin:10px 0 0}
+.q-panel li{margin-bottom:5px}
+.q-panel li::marker,.q-heading .q-key,.q-key{color:var(--teal);font-weight:600}
+.q-key.val{color:var(--hot)}
+.q-panel select{font:inherit;padding:4px;border:1px solid var(--line);border-radius:6px;background:white;color:var(--ink)}
+.q-panel details{margin-top:12px}
+.q-panel summary,.q-context summary{cursor:pointer}
+.q-notes{padding:0 3px}
+.q-scroll,.q-panel{overflow:auto;max-height:445px}
+.q-scroll table th:first-child{width:18%}
+.q-scroll tr td:first-child{color:var(--hot)}
+.q-context{padding:14px 20px;display:block}
+.q-context summary{display:list-item;font-weight:600}
+.q-context span{margin-left:5px}
+.fields{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:13px;margin-top:14px}
+.fields input{width:100%;margin-top:6px;border:1px solid #c2d1cf;padding:9px;border-radius:6px}
+.q-share{padding:0 4px;flex-wrap:wrap}
+.q-share p{margin:0}
+@media(max-width:1180px){
+ .quality-open .split-sources section div{margin:4px 0 0;width:100%;display:grid;grid-template-columns:repeat(4,1fr)}
+ .q-cards div{padding-inline:14px}
+}
+@media(max-width:880px){
+ .q-columns{grid-template-columns:minmax(0,1fr)}
+ .q-cards,.fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .q-cards div:nth-child(3){border:0}
+ .q-meta{flex-wrap:wrap}
+ .quality-open .split-sources section+section{padding-left:0;border:0}
+ .quality-open .split-sources{gap:10px}
+ .quality-open .split-sources section button{padding-inline:1px}
+ .title .actions button{padding-inline:5px;white-space:nowrap}
+}
+@media(max-width:590px){
+ nav button{font-size:13px}
+ .q-panel{padding:13px}.q-panel table{font-size:12px}
+ .q-cards strong{font-size:24px}
+ .q-cards small{font-size:11px}
+ .quality-open .split-sources section div{grid-template-columns:repeat(2,1fr)}
+ .split-header,#pairBar{flex-wrap:wrap;padding-block:10px}
+ #credit{padding:0 12px 10px}
+ .fields{grid-template-columns:1fr}
+}
+@media(max-width:375px){
+ .title .actions button{font-size:12px}
+ nav button{font-size:12px}
+ .q-cards div{padding-inline:9px}
 }

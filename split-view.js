@@ -35,7 +35,11 @@ function picker(side, folder, labels, choose) {
 }
 
 // Reuse the validation decode; do not keep thousands of large bitmaps in memory.
-function makeValidator(describeImage) {
+function makeValidator(describeImage, measureImage) {
+  const thumbnail = node('canvas');
+  thumbnail.width = thumbnail.height = 64;
+  const small = thumbnail.getContext('2d', {willReadFrequently: true});
+  small.imageSmoothingQuality = 'high';
   const canvas = node('canvas');
   canvas.width = canvas.height = 16;
   const ctx = canvas.getContext('2d', {willReadFrequently: true});
@@ -52,7 +56,12 @@ function makeValidator(describeImage) {
       ctx.fillStyle = 'white';
       ctx.fillRect(0, 0, 16, 16);
       ctx.drawImage(bitmap, 0, 0, 16, 16);
-      return describeImage(ctx.getImageData(0, 0, 16, 16).data, bitmap.width, bitmap.height);
+      small.fillStyle = 'white';
+      small.fillRect(0, 0, 64, 64);
+      small.drawImage(bitmap, 0, 0, 64, 64);
+      const {width, height} = bitmap;
+      return {width, height, metrics:measureImage(small.getImageData(0, 0, 64, 64).data),
+        description:describeImage(ctx.getImageData(0, 0, 16, 16).data, width, height)};
     } finally { bitmap.close(); }
   };
 }
@@ -130,20 +139,99 @@ async function pixels(file) {
   } finally { bitmap.close(); }
 }
 
-export function mountSplits({scanSplits, fixture, download, parseBox, checkConflicts, compare,
+// Show the same field of view from both unmarked originals. Treat all pairs
+// identically, without reading labels or using prior component locations.
+function renderCrops(images, result) {
+  const host = byId('pairCrops');
+  host.replaceChildren();
+  host.hidden = !result.boxes.length;
+  if (host.hidden) return;
+  const sources = images.map(raw=>{
+    const canvas = node('canvas');
+    canvas.width = raw.width;
+    canvas.height = raw.height;
+    canvas.getContext('2d').putImageData(raw,0,0);
+    return canvas;
+  });
+  const top = result.boxes.slice().sort((a,b)=>b.area-a.area).slice(0,3);
+  const line = node('div');
+  line.append(node('strong','局部对照'),node('span','左训练 · 右验证　按变化面积取前 '+top.length+' 处'));
+  host.append(line);
+  const strip = node('div');
+  for (const [i,b] of top.entries()) {
+    const pair = node('div');
+    const zoom = Math.min(224/(b.w+48),180/(b.h+48));
+    sources.forEach((image,j)=>{
+      const c = node('canvas');
+      c.width=224;
+      c.height=180;
+      const cx=b.x+b.w/2-(j?0:result.dx), cy=b.y+b.h/2-(j?0:result.dy);
+      c.getContext('2d').drawImage(image,112-cx*zoom,90-cy*zoom,image.width*zoom,image.height*zoom);
+      c.setAttribute('aria-label', '区域 '+(i+1)+' · '+(j?'验证集':'训练集'));
+      pair.append(c);
+    });
+    strip.append(pair);
+  }
+  host.append(strip);
+}
+
+export function mountSplits({scanSplits, fixture, download, parseBox, analyzeLabels, compare, inspectFiles, inspectLabel,
+  boardSamples, boardClasses, checkLocations, measureImage, imageRules, summarizeQuality, qualityMarkup, qualityDocument,
   describeImage, findSimilar, compareBoxes, reviewPair, exportAudit}) {
   const empty = () => ({train: [], val: []});
   let files = empty(), labels = empty(), ignored = {train: 0, val: 0};
-  let report, imageResults, controller, active, demoData, isDemo = false;
+  let report, imageResults, controller, active, isDemo = false, real = false, qualityOpen = false;
+  const demoData = new Map(), inspections = new Map();
+  const fieldNames = ['batch','station','lighting','conditions'];
+  function clearNotes() {
+    for (const id of fieldNames) byId(id).value = '';
+    byId('includeDetails').checked = byId('fieldNotes').open = false;
+  }
   let tab = 'Exact', page = 0, boxesVisible = true;
   const list = byId('splitGroups'), slider = byId('minScore');
-  const canExport = () => !!report;
+  const canExport = () => !!report && !active?.busy;
+  function syncDownloads() {
+    byId('saveHTML').disabled = !canExport();
+    if (!byId('splitView').hidden) byId('open').disabled = !canExport();
+  }
   const hasLabels = () => sides.some(side => labels[side].length > 0);
-  function exportReport() {
-    if (!report) return;
+  function snapshot() {
     const data = exportAudit(report, {threshold: +slider.value, ignored, sample: isDemo, labelsSelected: hasLabels()});
+    return {...data, complete: data.complete && report.quality.complete,
+      source:real ? 'VisA-pcb4' : isDemo ? 'synthetic' : 'local',
+      createdAt:report.createdAt, quality:report.quality,
+      inspections:[...inspections.values()].filter(i=>i.score >= +slider.value)};
+  }
+  function exportReport() {
+    if (!canExport()) return;
+    const data = snapshot();
     download(new Blob([JSON.stringify(data, null, 2)], {type:'application/json'}), 'split-audit.json');
   }
+  function refreshQuality() {
+    syncDownloads();
+    byId('qualityTools').hidden = !report;
+    const panel = byId('qualityBody');
+    if (!report || !qualityOpen) return panel.replaceChildren();
+    panel.innerHTML = qualityMarkup(snapshot());
+    const filter = byId('qFilter');
+    if (filter) filter.onchange = () => {
+      for (const row of panel.querySelectorAll('[data-kind]')) {
+        row.hidden = !!filter.value && filter.value !== row.dataset.kind;
+      }
+    };
+  }
+  function setQuality(open) {
+    qualityOpen = open;
+    byId('splitView').classList.toggle('quality-open', open);
+    byId('qualityView').hidden = !open;
+    refreshQuality();
+  }
+  byId('saveHTML').onclick = () => {
+    if (!canExport() || !qualityOpen) return;
+    const context = byId('includeDetails').checked ?
+      Object.fromEntries(fieldNames.map(id=>[id,byId(id).value.trim()])) : null;
+    download(new Blob([qualityDocument(snapshot(), context)], {type:'text/html;charset=utf-8'}), 'label-lens-report.html');
+  };
   function status(message) {
     byId('splitEmpty').hidden = !message;
     text('splitEmpty', message);
@@ -156,11 +244,18 @@ export function mountSplits({scanSplits, fixture, download, parseBox, checkConfl
     }
     byId('splitSample').hidden = !isDemo;
     byId('clearSplits').disabled = !isDemo && !hasLabels() && !sides.some(s => files[s].length || ignored[s]);
-    text('splitTip', isDemo ? '合成示例 · 选择自己的文件会清除两侧示例。标注目录应与图片目录的子路径对应。' :
+    text('splitSample', real ? 'VisA 实拍' : '合成示例');
+    byId('credit').hidden = !real;
+    text('swapSample', real ? '切换合成示例' : '加载实拍样本');
+    text('splitTip', real ? '同型号的不同样件。变化框由两张照片计算，未使用数据集标注。选择自己的文件将清空示例。' :
+      isDemo ? '合成示例 · 选择自己的文件会清除两侧示例。标注目录应与图片目录的子路径对应。' :
       '两侧分别选图片，标注可另选同名 TXT 或对应标注目录。更换已有图片时会清空该侧旧标注。');
   }
   function clearPair() {
     active = null;
+    syncDownloads();
+    byId('pairCrops').hidden = true;
+    byId('pairCrops').replaceChildren();
     byId('pairBar').hidden = byId('splitPreviews').hidden = byId('splitPaths').hidden = true;
     byId('splitPaths').replaceChildren();
     for (const side of sides) {
@@ -173,10 +268,11 @@ export function mountSplits({scanSplits, fixture, download, parseBox, checkConfl
     controller?.abort();
     controller = new AbortController();
     report = null;
+    refreshQuality();
     clearPair();
     tab = 'Exact';
     page = 0;
-    for (const id of ['splitProgress','splitErrors','resultPages','similarSettings']) byId(id).hidden = true;
+    for (const id of ['splitProgress','splitErrors','resultPages','similarSettings','pairOption']) byId(id).hidden = true;
     byId('splitErrors').open = false;
     byId('skipList').replaceChildren();
     list.replaceChildren();
@@ -211,18 +307,34 @@ export function mountSplits({scanSplits, fixture, download, parseBox, checkConfl
         token.areas[slot] = {x, y, scale, width:bitmap.width, height:bitmap.height};
         const {train, val} = token.areas;
         if (!token.entry.review && train && val) {
-          if (train.width === val.width && train.height === val.height) byId('toggleBoxes').hidden = false;
-          else text('pairStatus', token.entry.group.score.toFixed(1) + ' 分 · 尺寸不同，仅并排预览');
+          if (train.width === val.width && train.height === val.height) {
+            byId('toggleBoxes').hidden = byId('inspectPair').hidden = false;
+            if (token.autoLocate) locateChanges(token);
+          }
+          else {
+            token.busy = false;
+            syncDownloads();
+            text('pairStatus', token.entry.group.score.toFixed(1) + ' 分 · 尺寸不同，仅并排预览');
+          }
         }
       } finally { bitmap.close(); }
     } catch {
-      if (active === token) status('无法重新读取预览，请重新选择图片。');
+      if (active === token) {
+        token.busy = false;
+        syncDownloads();
+        status('无法重新读取预览，请重新选择图片。');
+      }
     }
   }
-  function showPair(entry, pair) {
+  function showPair(entry, pair, autoLocate = false) {
     const {review, group} = entry;
-    const token = {entry, pair, areas:{}};
+    const token = {entry, pair, areas:{}, autoLocate, busy:autoLocate};
+    byId('inspectPair').hidden = true;
+    byId('pairCrops').hidden = true;
+    byId('pairCrops').replaceChildren();
+    sources();
     active = token;
+    syncDownloads();
     status('');
     byId('pairBar').hidden = byId('splitPreviews').hidden = byId('splitPaths').hidden = false;
     const [a, b] = pair;
@@ -264,6 +376,16 @@ export function mountSplits({scanSplits, fixture, download, parseBox, checkConfl
         };
         column.append(select);
       } else column.append(node('div', item.path));
+      if(real && !review) {
+        const show = node('button','核对公开标注');
+        show.className='small sample-label';
+        show.setAttribute('aria-label','核对 '+item.path+' 的公开标注');
+        show.onclick = async () => {
+          try { await inspectLabel(files[side][item.index],labels[side][item.index],()=>active===token); }
+          catch { if(active===token) status('无法打开实拍标注，请重载示例。'); }
+        };
+        column.prepend(show);
+      }
       if (review && review.status !== 'unavailable') {
         const label = node('small', item.status === 'ok' ?
           item.labelPath + ' · ' + item.count + ' 框' : (item.labelPath ? item.labelPath + ' · ' : '') + item.reason);
@@ -282,17 +404,39 @@ export function mountSplits({scanSplits, fixture, download, parseBox, checkConfl
     const pair = entry.review ? reviewPair(entry.review.items) :
       sides.map(split => ({split, ...entry.group[split][0]}));
     boxesVisible = true;
-    showPair(entry, pair);
+    showPair(entry, pair, real && !entry.review);
   }
   // Reuse the assembly comparison only on demand, always at original resolution.
   // These approximate regions are visual aids and never become label conflicts.
   async function locateChanges(token) {
     const toggle = byId('toggleBoxes');
     toggle.disabled = true;
+    token.busy = true;
+    syncDownloads();
     try {
       const images = await Promise.all(token.pair.map(item => pixels(files[item.split][item.index])));
       if (token !== active) return;
-      const result = compare(images[0], images[1], {minArea: 120});
+      const structural = byId('pairRobust').checked;
+      const result = compare(images[0], images[1], {minArea: 120, structural});
+      const [a,b] = token.pair;
+      const {score} = token.entry.group;
+      const inspection = {train:a.path, val:b.path, score, structural,
+        regions:result.boxes.length, dx:result.dx, dy:result.dy,
+        atShiftLimit:Math.max(Math.abs(result.dx),Math.abs(result.dy))===6};
+      if (real && report.truth.train.get(a.index)?.length === 0 && report.truth.val.has(b.index)) {
+        const expected = report.truth.val.get(b.index);
+        const {width,height} = images[1];
+        inspection.locations = checkLocations(result.boxes,expected,width,height);
+        const {covered,outside} = inspection.locations;
+        text('splitTip',expected.length ?
+          '对照 VisA 标注 · '+expected.length+' 个异常框中，'+covered+' 个包含变化中心，另有 '+outside+' 处中心在框外。仅核对位置。' :
+          '两张照片均标为正常。当前检出 '+outside+' 处变化，请核查光照、偏移与样件差异。');
+      }
+      if (inspection.atShiftLimit) {
+        byId('splitTip').prepend('平移达到 ±6 像素搜索边界，请复核机位和样件朝向。 ');
+      }
+      inspections.set(a.index + ':' + b.index, inspection);
+      refreshQuality();
       for (const slot of sides) {
         const {x, y, scale} = token.areas[slot];
         const ctx = byId(slot + 'Preview').getContext('2d');
@@ -304,15 +448,29 @@ export function mountSplits({scanSplits, fixture, download, parseBox, checkConfl
           ctx.strokeRect(x + left * scale, y + top * scale, box.w * scale, box.h * scale);
         }
       }
-      text('pairStatus', result.boxes.length + ' 处变化 · 仅显示至少 120 像素的区域');
+      renderCrops(images,result);
+      text('pairStatus', result.boxes.length + ' 处变化 · ' + (structural ? '实拍模式，需人工核实' : '仅显示至少 120 像素的区域'));
       toggle.textContent = '恢复原图';
       toggle.setAttribute('aria-pressed', 'true');
     } catch {
       if (token === active) text('pairStatus', '暂时无法定位变化，请并排核实。');
     } finally {
-      if (token === active) toggle.disabled = false;
+      if (token === active) {
+        toggle.disabled = token.busy = false;
+        syncDownloads();
+      }
     }
   }
+  byId('pairRobust').onchange = () => {
+    if (active && !active.entry.review) showPair(active.entry,active.pair,true);
+  };
+  byId('inspectPair').onclick = async () => {
+    const token = active;
+    if (!token || token.entry.review) return;
+    const [a,b] = token.pair.map(item=>files[item.split][item.index]);
+    try { await inspectFiles(a,b,byId('pairRobust').checked,real,()=>active===token); }
+    catch { if (active === token) status('无法载入图像，请重新选择。'); }
+  };
   byId('toggleBoxes').onclick = () => {
     if (!active) return;
     if (!active.entry.review) {
@@ -333,7 +491,6 @@ export function mountSplits({scanSplits, fixture, download, parseBox, checkConfl
     const candidates = similar.pairs.filter(p => p.score >= +slider.value);
     const totals = [exact.length, hasLabels() ? conflicts.length : '—', candidates.length];
     const near = tab === 'Similar';
-    if (!byId('splitView').hidden) byId('open').disabled = false;
     text('groupSummary', '已检查 ' + (counts.train + counts.val) + ' 张图');
     tabs.forEach((key, i) => {
       const button = byId('tab' + key);
@@ -342,6 +499,7 @@ export function mountSplits({scanSplits, fixture, download, parseBox, checkConfl
       button.querySelector('strong').textContent = ready ? totals[i] : '—';
     });
     byId('similarSettings').hidden = !near;
+    byId('pairOption').hidden = !near;
     text('minReadout', (+slider.value).toFixed(1));
     if (near) {
       text('splitNotice', '已排除完全相同的组合，按分数降序排列。');
@@ -399,7 +557,9 @@ export function mountSplits({scanSplits, fixture, download, parseBox, checkConfl
       list.append(row);
     }
     list.scrollTop = 0;
-    select(shown[0], list.firstElementChild);
+    const start = real && near && !page ? Math.max(0,shown.findIndex(({group})=>
+      group.train[0].path==='0452.JPG' && group.val[0].path==='057.JPG')) : 0;
+    select(shown[start], list.children[start]);
   }
   for (const key of tabs) byId('tab' + key).onclick = () => {
     if (!report || key === tab) return;
@@ -425,22 +585,35 @@ export function mountSplits({scanSplits, fixture, download, parseBox, checkConfl
     };
     try {
       if (!imageResults) {
-        const images = empty();
+        const images = empty(), descriptors = empty();
         update('读取图片')(0, files.train.length + files.val.length);
         const exact = await scanSplits(files.train, files.val, {
-          signal, validate: makeValidator(describeImage), onProgress: update('读取图片'),
-          onImage: (side, descriptor) => images[side].push(descriptor)
+          signal, validate: makeValidator(describeImage, measureImage), onProgress: update('读取图片'),
+          onImage: (side, {features,hash,index,path}) => {
+            const {width,height,metrics,description} = features;
+            descriptors[side].push({index,path,hash,features:description});
+            images[side].push({index,path,width,height,...metrics});
+          }
         });
-        const similar = await findSimilar(images.train, images.val, {signal, onProgress: update('筛查相似图')});
+        const similar = await findSimilar(descriptors.train, descriptors.val, {signal, onProgress: update('筛查相似图')});
         if (signal.aborted) return;
-        imageResults = {...exact, similar};
+        imageResults = {...exact, similar, images};
       }
-      const reviews = await checkConflicts(imageResults.groups, labels, {
-        parseBox, signal, imageFiles: files, onProgress: update('检查标注')
+      const {images, skipped} = imageResults;
+      const {reviews, items, orphans} = await analyzeLabels(imageResults.groups, labels, {
+        parseBox, signal, images, imageFiles: files, onProgress: update('检查标注')
       });
       if (signal.aborted) return;
-      report = {...imageResults, reviews};
+      const selected = {train:!!labels.train.length,val:!!labels.val.length};
+      const quality = summarizeQuality({images,items,orphans,skipped,selected});
+      quality.imageRules = imageRules;
+      if (real) quality.classNames = boardClasses;
+      const truth = {train:new Map(), val:new Map()};
+      if (real) for (const i of items) if (i.status==='ok') truth[i.split].set(i.index,i.boxes);
+      report = {...imageResults, reviews, quality, truth, createdAt:new Date().toISOString()};
+      if (!report.groups.length && report.similar.pairs.some(p=>p.score>=+slider.value)) tab = 'Similar';
       render();
+      refreshQuality();
     } catch (error) {
       if (!signal.aborted) status(error.message);
     } finally {
@@ -452,20 +625,27 @@ export function mountSplits({scanSplits, fixture, download, parseBox, checkConfl
     labels = empty();
     ignored = {train: 0, val: 0};
     imageResults = null;
-    isDemo = false;
+    clearNotes();
+    inspections.clear();
+    isDemo = real = false;
+    byId('pairRobust').checked = true;
     slider.value = '95';
   }
   function choose(side, selected, isLabel) {
     if (isDemo) release();
+    byId('includeDetails').checked = false;
     if (isLabel) {
       labels[side] = selected.filter(f => /\.txt$/i.test(f.name));
     } else {
+      if (files[side].length) clearNotes();
+      inspections.clear();
       if (files[side].length) labels[side] = [];
       files[side] = selected.filter(f => /\.(png|jpe?g|webp)$/i.test(f.name));
       ignored[side] = selected.length - files[side].length;
       imageResults = null;
     }
     const signal = reset();
+    if (sides.some(k=>labels[k].length>5000)) return status('每侧最多选择 5000 份 TXT 标注，请缩小范围。');
     if (isLabel && !labels[side].length) {
       text(side + 'Count', byId(side + 'Count').textContent + ' · 未找到 TXT');
     }
@@ -475,14 +655,17 @@ export function mountSplits({scanSplits, fixture, download, parseBox, checkConfl
     }
     scan(signal);
   }
-  async function demo() {
+  async function demo(usePhotos = !isDemo || real) {
     release();
     isDemo = true;
+    real = usePhotos;
+    byId('pairRobust').checked = real;
     const signal = reset();
-    status('正在生成合成示例…');
+    status(real ? '正在读取实拍样本…' : '正在生成合成示例…');
     try {
-      demoData ??= samples(fixture).catch(error => { demoData = null; throw error; });
-      const sample = await demoData;
+      if (!demoData.has(real)) demoData.set(real, (real ? boardSamples() : samples(fixture))
+        .catch(error => { demoData.delete(usePhotos); throw error; }));
+      const sample = await demoData.get(real);
       if (signal.aborted) return;
       files = {...sample.files};
       labels = {...sample.labels};
@@ -511,6 +694,7 @@ export function mountSplits({scanSplits, fixture, download, parseBox, checkConfl
     reset();
     status('已停止检查。重新选择任意一侧即可再次检查。');
   };
+  byId('swapSample').onclick = () => demo(!real);
   demo();
-  return {demo, canExport, exportReport};
+  return {demo, canExport, exportReport, setQuality};
 }

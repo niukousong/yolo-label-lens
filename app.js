@@ -3,7 +3,11 @@ import {fixture, names, labels} from './sample.js';
 import {compare} from './diff.js';
 import {scanSplits} from './split.js';
 import {describeImage, findSimilar} from './similarity.js';
-import {checkConflicts} from './conflicts.js';
+import {analyzeLabels} from './conflicts.js';
+import {boardSamples, boardClasses, checkLocations} from './visa.js';
+import {measureImage, imageRules} from './image-quality.js';
+import {summarizeQuality} from './quality.js';
+import {qualityMarkup, qualityDocument} from './quality-report.js';
 import {compareBoxes, reviewPair, exportAudit} from './split-review.js';
 import {mountSplits} from './split-view.js';
 
@@ -18,7 +22,7 @@ function example(){
 }
 const readPixels=c=>c.getContext('2d').getImageData(0,0,c.width,c.height);
 function calculate(input) {
-  return isDiff ? compare(readPixels(input.base),readPixels(input.sample),{threshold:input.value,minArea:120}) :
+  return isDiff ? compare(readPixels(input.base),readPixels(input.sample),{threshold:input.value,minArea:120,structural:!!input.structural}) :
     audit(input.raw, input.names.split(/[,，]/).map(s=>s.trim()), input.value/100, input.decisions);
 }
 function load(input) {
@@ -28,23 +32,48 @@ function load(input) {
   overlay=true;reference=false;all=false;
   set('alert','');set('name',input.filename);
   set('size',input.base.width+' × '+input.base.height+' px');
+  el('diffRobust').checked=!!input.structural;
+  if(isDiff)set('note',(input.structural?'实拍模式 · 按局部色彩变化复核，可能漏掉细小变化':'逐像素比对 · 最少 120 个变化像素')+
+    (input.visa?' · VisA，Zou 等，CC BY 4.0，已叠加检测框':'')+' · 仅为可见外观提示');
+  if(isDiff && Math.max(Math.abs(result.dx),Math.abs(result.dy))===6)
+    set('alert','平移估计已到 ±6 像素搜索边界。请先核实机位和样件朝向，避免把错位当作器件变化。');
   Object.assign(el('range'),{min:isDiff?5:10,max:isDiff?200:100,value:input.value});
   update();
 }
-let splitView;
+let splitView, openingPair=0;
+async function inspectFiles(left,right,structural,visa,isCurrent) {
+  const ticket=++openingPair;
+  const [base,sample]=await Promise.all([image(left),image(right)]);
+  if(ticket!==openingPair||!isCurrent())return;
+  modes.true={base,sample,structural,visa,value:42,raw:'',names:'',filename:left.name+'  /  '+right.name};
+  mode('diff');
+}
+async function inspectLabel(file,label,isCurrent) {
+  const ticket=++openingPair;
+  const [base,raw]=await Promise.all([image(file),label.text()]);
+  if(ticket!==openingPair||!isCurrent()) return;
+  modes.false={base,raw,names:boardClasses.join(','),filename:file.name+' · VisA 公开标注',value:85,visa:true};
+  mode('labels');
+}
 function mode(id) {
-  for(const key of ['labels','diff','splits'])el(key).setAttribute('aria-pressed',id===key);
-  const split=id==='splits';
+  openingPair++;
+  for(const key of ['labels','diff','splits','quality'])el(key).setAttribute('aria-pressed',id===key);
+  const quality=id==='quality',split=id==='splits'||quality;
   el('singleView').hidden=split;
   el('splitView').hidden=!split;
+  el('diffOption').hidden=id!=='diff';
+  el('saveHTML').hidden=!quality;
+  el('open').classList.toggle('primary',!quality);
   set('alert','');
   if(split){
-    set('headline','训练集与验证集查重');
-    set('intro','对照重复图上的 YOLO 标注，筛查近似画面。所有检查均在本机完成。');
-    set('open','导出查重报告');
-    set('note','不会修改图片和标注 · 报告含文件名与相对路径 · 相似分数仅供人工复核');
-    splitView??=mountSplits({scanSplits, fixture, download, parseBox, checkConflicts, compare,
+    set('headline',quality?'数据集质量报告':'训练集与验证集查重');
+    set('intro',quality?'检查全部图片与匹配标注，按优先级列出复核建议。':'比对重复图的标注，筛查相似画面。点击「精细比对」可放大查看局部变化。');
+    set('open',quality?'下载 JSON':'导出查重报告');
+    set('note','原件只读 · JSON 含文件名与相对路径 · 结果供人工复核');
+    splitView??=mountSplits({scanSplits, fixture, download, parseBox, analyzeLabels, compare, inspectFiles, inspectLabel,
+      boardSamples, boardClasses, checkLocations, measureImage, imageRules, summarizeQuality, qualityMarkup, qualityDocument,
       describeImage, findSimilar, compareBoxes, reviewPair, exportAudit});
+    splitView.setQuality(quality);
     el('open').disabled=!splitView.canExport();
     return;
   }
@@ -99,7 +128,7 @@ el('next').onclick=()=>{
 const types={duplicate:'疑似重复',bounds:'超出边界',class:'未知类别',number:'坐标无效',format:'格式错误',size:'尺寸无效'};
 function list() {
   const panel=el('entries');
-  const items=isDiff?result.boxes.map((b,i)=>entry(i+1,'变化区域  ·  '+b.area+' px',
+  const items=isDiff?result.boxes.map((b,i)=>entry(i+1,(current.structural?'估计变化面积':'变化区域')+'  ·  '+b.area+' px²',
     '左上角 ('+b.x+', '+b.y+')　尺寸 '+b.w+' × '+b.h,false)):
     result.rows.filter(r=>all||r.issues.length).map(r=>entry(r.line,
       r.decision==='keep'?'人工保留':r.decision==='exclude'?'已排除重复框':
@@ -153,6 +182,24 @@ function selectedDuplicate(){
   return result.rows.find(r=>r.line===selected&&r.issues[0]?.code==='duplicate');
 }
 function reviewPanel(){
+  if(isDiff){
+    const box=result.boxes[selected-1];
+    el('review').hidden=!box;
+    if(!box)return;
+    for(const [id,src,offsetX,offsetY] of [['peer',current.base,result.dx,result.dy],['match',current.sample,0,0]]){
+      const c=el(id), ctx=c.getContext('2d');
+      const zoom=Math.min(c.width/(box.w+54),c.height/(box.h+54));
+      ctx.fillStyle='#102629';ctx.fillRect(0,0,c.width,c.height);
+      ctx.drawImage(src,c.width/2-(box.x+box.w/2-offsetX)*zoom,c.height/2-(box.y+box.h/2-offsetY)*zoom,src.width*zoom,src.height*zoom);
+    }
+    set('peerTag','参考图');set('matchTag','待测图');
+    set('pairName','区域 #'+selected+' · '+box.w+' × '+box.h+' px');
+    set('hint','同一位置、同一比例。先排查反光与偏移，再核实器件外观。');
+    el('review').querySelector('.actions').hidden=true;
+    el('undo').hidden=true;
+    return;
+  }
+  el('review').querySelector('.actions').hidden=false;
   const row=selectedDuplicate();
   el('review').hidden=!row;
   if(!row)return;
@@ -266,7 +313,7 @@ el('form').onsubmit=async e=>{
       if(!isDiff&&input.raw===current.raw&&!el('file').files.length)throw Error('更换图片时，请选择对应标注文件或修改原始标注。');
       input.base=await image(f);input.filename=f.name;
     }
-    if(isDiff){input.sample=await image(s);input.filename=f.name+'  /  '+s.name}
+    if(isDiff){input.sample=await image(s);input.filename=f.name+'  /  '+s.name;input.visa=false}
     if(!el('files').open)return;
     load(input);el('files').close();
   }catch(err){set('error',err.message)}
@@ -289,12 +336,14 @@ el('save').onclick=()=>{
 el('report').onclick=()=>{
   const report={mode:isDiff?'compare':'yolo',image:current.filename,
     width:current.base.width,height:current.base.height,
-    ...(isDiff?{threshold:current.value,minArea:120,maxShift:6}:{iou:current.value/100,
+    ...(isDiff?{threshold:current.value,minArea:120,maxShift:6,structural:!!current.structural}:{iou:current.value/100,
       classes:current.names.split(/[,，]/).map(s=>s.trim()),review:reviewCounts(result),
       exportedLines:result.rows.filter(included).map(row=>row.line)}),...result};
   download(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}),'report.json');
 };
-for(const id of ['labels','diff','splits'])el(id).onclick=()=>mode(id);
+for(const id of ['labels','diff','splits','quality'])el(id).onclick=()=>mode(id);
+el('seeQuality').onclick=()=>mode('quality');
+el('diffRobust').onchange=()=>load({...current,structural:el('diffRobust').checked});
 el('demo').onclick=()=>el('splitView').hidden?load(example()):splitView.demo();
 el('overlay').onclick=()=>{overlay=!overlay;draw()};
 el('all').onclick=()=>{
@@ -306,4 +355,4 @@ el('range').onchange=()=>{
   try{load({...current,value:Number(el('range').value),decisions:undefined})}
   catch(err){set('alert',err.message);el('range').value=current.value;update()}
 };
-mode(location.hash==='#splits'?'splits':'labels');
+mode(['#labels','#quality','#diff'].includes(location.hash)?location.hash.slice(1):'splits');

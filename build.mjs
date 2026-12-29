@@ -8,9 +8,19 @@ const digest = text => "'sha256-" + createHash('sha256').update(text).digest('ba
 const template = await source('index.html');
 const css = await source('style.css');
 let main = await source('app.js');
-for (const file of ['core.js', 'sample.js', 'diff.js', 'split.js',
-  'conflicts.js', 'similarity.js', 'split-review.js', 'split-view.js']) {
-  const code = await source(file);
+for (const file of ['core.js', 'sample.js', 'diff.js', 'split.js', 'visa.js',
+  'image-quality.js', 'quality.js', 'quality-report.js', 'conflicts.js',
+  'similarity.js', 'split-review.js', 'split-view.js']) {
+  let code = await source(file);
+  if (file === 'visa.js') {
+    const bytes = {};
+    for (const [, id] of code.matchAll(/\['(?:train|val)', '(\d+)',/g)) {
+      bytes[id] = (await readFile(here('samples/' + id + '.JPG'))).toString('base64');
+    }
+    if (Object.keys(bytes).length !== 6 || !code.includes('const embedded = null;'))
+      throw Error('Check VisA sample list');
+    code = code.replace('const embedded = null;', () => 'const embedded = ' + JSON.stringify(bytes) + ';');
+  }
   // Each leaf receives its dependencies through arguments.
   if (/^import\s/m.test(code)) throw Error('Standalone build expects a leaf module: '+file);
   const line = main.split('\n').find(s=>s.startsWith('import ') && s.endsWith("from './"+file+"';"));
@@ -22,6 +32,7 @@ for (const file of ['core.js', 'sample.js', 'diff.js', 'split.js',
 if (/^import\s/m.test(main) || /<\/script/i.test(main) || /<\/style/i.test(css))
   throw Error('Check remaining imports and embedded tags');
 const page = template
+  .replace("connect-src 'self';", "connect-src 'none';")
   .replace("default-src 'self';", "default-src 'none'; style-src "+digest(css)+"; script-src "+digest(main)+";")
   .replace('<link rel="stylesheet" href="style.css">',()=>'<style>'+css+'</style>')
   .replace('<script type="module" src="app.js"></script>',()=>'<script type="module">'+main+'</script>');

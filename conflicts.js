@@ -21,6 +21,7 @@ const stem = path => path.replace(/\.[^./]+$/, '');
 
 function makeIndex(images, files) {
   const seen = new Set(), ambiguous = new Set(), matches = new Map();
+  const orphans = [];
   for (const path of images) {
     if (!path) continue;
     const key = stem(path);
@@ -31,11 +32,14 @@ function makeIndex(images, files) {
     const path = relativePath(file);
     if (!path || !/\.txt$/i.test(path)) continue;
     const key = stem(path);
-    if (!seen.has(key)) continue;
+    if (!seen.has(key)) {
+      orphans.push(path);
+      continue;
+    }
     if (matches.has(key)) ambiguous.add(key);
     matches.set(key, {file, path});
   }
-  return {ambiguous, matches};
+  return {ambiguous, matches, orphans};
 }
 
 async function readBoxes(file, parseBox, budget, signal) {
@@ -80,37 +84,59 @@ function signature(boxes) {
   return boxes.map(b => [b.classId, b.x, b.y, b.w, b.h].join(' ')).sort().join('\n');
 }
 
-export async function checkConflicts(groups, labels, {signal, parseBox, onProgress, imageFiles} = {}) {
+async function inspect(groups, labels, {signal, parseBox, onProgress, imageFiles}, images) {
   cancelIfNeeded(signal);
-  const indexes = {};
+  const indexes = {}, orphans = [];
   const supplied = sides.some(side => labels[side].length);
   for (const side of sides) {
+    if (images && labels[side].length > 5000) throw RangeError('每侧最多选择 5000 份 TXT 标注。');
+    // A skipped or unreadable image still owns its stem. Never read its label
+    // as another image's annotation or report it as an orphan.
     const paths = imageFiles ? imageFiles[side].map(relativePath) :
-      groups.flatMap(group => group[side].map(image => image.path));
+      (images ? images[side] : groups.flatMap(group => group[side])).map(image => image.path);
     indexes[side] = makeIndex(paths, labels[side]);
+    for (const path of indexes[side].orphans) orphans.push({split: side, path});
   }
   const budget = {bytes: 32 * MiB, boxes: 200000};
-  const results = [];
-  for (const group of groups) {
-    const versions = new Map(), items = [];
-    for (const split of sides) {
-      const {matches, ambiguous} = indexes[split];
-      for (const {index, path} of group[split]) {
-        cancelIfNeeded(signal);
-        const key = stem(path), match = matches.get(key);
-        const item = {split, index, path, labelPath: null, status: 'missing',
-          reason: labels[split].length ? '未找到同路径标注' : '未选择标注',
-          variant: null, count: null, boxes: []};
-        items.push(item);
-        if (!match) continue;
-        if (ambiguous.has(key) || (imageFiles && relativePath(imageFiles[split][index]) !== path)) {
-          item.status = 'ambiguous';
-          item.reason = '同路径图片或标注无法唯一配对';
-          continue;
-        }
+  const checked = {train: new Map(), val: new Map()};
+  const total = images && images.train.length + images.val.length;
+  let done = 0;
+  async function read(split, {index, path}) {
+    cancelIfNeeded(signal);
+    if (images && checked[split].has(index)) return checked[split].get(index);
+    const {matches, ambiguous} = indexes[split];
+    const key = stem(path), match = matches.get(key);
+    const item = {split, index, path, labelPath: null, status: 'missing',
+      reason: labels[split].length ? '未找到同路径标注' : '未选择标注',
+      variant: null, count: null, boxes: []};
+    if (match) {
+      if (ambiguous.has(key) || (imageFiles && relativePath(imageFiles[split][index]) !== path)) {
+        item.status = 'ambiguous';
+        item.reason = '同路径图片或标注无法唯一配对';
+      } else {
         item.labelPath = match.path;
         item.reason = '';
         Object.assign(item, await readBoxes(match.file, parseBox, budget, signal));
+        cancelIfNeeded(signal);
+      }
+    }
+    if (images) {
+      checked[split].set(index, item);
+      onProgress?.(++done, total);
+      cancelIfNeeded(signal);
+    }
+    return item;
+  }
+
+  // Spend the shared budget on duplicate groups first, in the same order as
+  // the original conflict-only audit. Reuse those reads for the full dataset.
+  const reviews = [];
+  for (const group of groups) {
+    const versions = new Map(), items = [];
+    for (const split of sides) {
+      for (const image of group[split]) {
+        const item = await read(split, image);
+        items.push(item);
         if (item.status !== 'ok') continue;
         const content = signature(item.boxes);
         if (!versions.has(content)) versions.set(content, versions.size + 1);
@@ -120,9 +146,29 @@ export async function checkConflicts(groups, labels, {signal, parseBox, onProgre
     const incomplete = items.some(item => item.status !== 'ok');
     const status = !supplied ? 'unavailable' : versions.size > 1 ? 'conflict' :
       incomplete ? 'incomplete' : 'consistent';
-    results.push({status, incomplete, variants: versions.size, items});
-    onProgress?.(results.length, groups.length);
+    reviews.push({status, incomplete, variants: versions.size, items});
+    if (!images) onProgress?.(reviews.length, groups.length);
     cancelIfNeeded(signal);
   }
-  return results;
+  const items = [];
+  if (images) {
+    for (const split of sides) {
+      for (const image of images[split]) {
+        const item = await read(split, image);
+        items.push(labels[split].length ? item : {...item, status: 'unselected'});
+      }
+    }
+  }
+  cancelIfNeeded(signal);
+  return {reviews, items, orphans};
+}
+
+// images contains only successfully decoded images, each retaining its
+// original split-local index in imageFiles. Progress counts decoded images.
+export async function analyzeLabels(groups, labels, options) {
+  return inspect(groups, labels, options, options.images);
+}
+
+export async function checkConflicts(groups, labels, options = {}) {
+  return (await inspect(groups, labels, options)).reviews;
 }
